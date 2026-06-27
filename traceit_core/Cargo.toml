@@ -1,0 +1,30 @@
+# [아키텍처 단계: v2 Rust-WASM-PyO3 하이브리드 바인딩 Cargo 정의]
+# pyo3와 wasm-bindgen 의존성을 조건부 feature로 분리하여 파이썬 네이티브 디버깅용 라이브러리 빌드와 
+# 브라우저/스벨트킷 서빙용 WASM 빌드를 단일 크레이트 코드베이스에서 동시 지원하도록 구성함.
+
+[package]
+name = "traceit_core"
+version = "2.0.0"
+edition = "2021"
+
+[lib]
+name = "traceit_core"
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = ["python"]
+python = ["dep:pyo3"]
+wasm = ["dep:wasm-bindgen"]
+
+[dependencies]
+# PyO3 바인딩 (디버깅용)
+pyo3 = { version = "0.21.0", features = ["extension-module"], optional = true }
+
+# WASM 바인겐 (웹 배포용)
+wasm-bindgen = { version = "0.2.92", optional = true }
+
+# 난수 및 공통 라이브러리
+rand = "0.8.5"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+varisat = "0.2.2"

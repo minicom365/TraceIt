@@ -1,0 +1,38 @@
+// [개발명세서 - 서버 3] 맵 등록 형식 및 [이벤트 정책] 하이브리드 저장 모델: Prisma 7 SQLite 스키마를 사용하여 시드 기반 맵 메타데이터와 패킷 궤적 로그를 분리 적재함.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+}
+
+model Level {
+  id         Int      @id @default(autoincrement())
+  seed       String   @unique
+  width      Int
+  height     Int
+  obstacles  String   // JSON string representing array of blocked cell indices
+  bridges    String   // JSON string representing array of bridge cell indices
+  warps      String   // JSON string representing array of warp gate objects {id, cellA, cellB, color}
+  endpoints  String   // JSON string representing array of endpoints {colorId, color, start, end}
+  difficulty String   // e.g., "easy", "medium", "hard"
+  minMoves   Int      // Optimal moves
+  minK       Int      // 생성 시 최소 색상수 조건 (재현성용)
+  maxK       Int      // 생성 시 최대 색상수 조건 (재현성용)
+  ncdi       Int      // 정량적 난이도 수치 (NCDI)
+  createdAt  DateTime @default(now())
+  playLogs   PlayLog[]
+}
+
+model PlayLog {
+  id        Int      @id @default(autoincrement())
+  levelId   Int
+  level     Level    @relation(fields: [levelId], references: [id], onDelete: Cascade)
+  success   Boolean
+  moveCount Int
+  timeTaken Int      // in seconds
+  packets   String   // Text representation of event chain packets (e.g. JSON array of packet data)
+  createdAt DateTime @default(now())
+}
