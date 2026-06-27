@@ -505,11 +505,11 @@ pub fn clean_adjacent_endpoints(
     paths
 }
 
-// 격자물리학 패킹 기반 합리적 k 범위 도출
+// 격자물리학 패킹 기반 합리적 k 범위 도출 (비선형 면적 가속 보정 적용)
 pub fn get_rational_k_bounds(r: usize, c: usize) -> (usize, usize) {
     let n = std::cmp::max(r, c) as f64;
-    let k_min = (n / 1.5).ceil() as usize;
-    let k_max = (n / 0.8).floor() as usize;
+    let k_min = (n.powf(1.22) / 1.5).ceil() as usize;
+    let k_max = (n.powf(1.22) / 1.1).floor() as usize;
     (std::cmp::max(4, k_min), std::cmp::max(5, k_max))
 }
 
