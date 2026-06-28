@@ -9,7 +9,7 @@ import zlib from 'zlib';
 
 export const POST: RequestHandler = async ({ request }) => {
   try {
-    const { levelId, success, moveCount, timeTaken, packets } = await request.json();
+    const { levelId, success, moveCount, timeTaken, packets, userId } = await request.json();
 
     if (!levelId || moveCount === undefined || timeTaken === undefined || !packets) {
       return json({ error: '필수 데이터가 누락되었습니다.' }, { status: 400 });
@@ -46,6 +46,7 @@ export const POST: RequestHandler = async ({ request }) => {
     // Save PlayLog to database
     const playLog = await prisma.playLog.create({
       data: {
+        userId: userId !== undefined ? String(userId) : 'anonymous',
         levelId: Number(levelId),
         success: Boolean(success),
         moveCount: Number(moveCount),

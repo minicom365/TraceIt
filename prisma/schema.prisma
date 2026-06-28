@@ -28,6 +28,7 @@ model Level {
 
 model PlayLog {
   id        Int      @id @default(autoincrement())
+  userId    String   @default("anonymous")
   levelId   Int
   level     Level    @relation(fields: [levelId], references: [id], onDelete: Cascade)
   success   Boolean

@@ -26,6 +26,7 @@
   // Svelte 5 States
   let currentSeed = $state(Math.random().toString(36).substring(2, 10));
   let seedInput = $state('');
+  let userId = $state('anonymous');
   let level = $state<any>(null);
 
   // Derived helper states matching elements list
@@ -114,11 +115,36 @@
     }
   }
 
+  async function updateSettingsSizeOnly(size: number) {
+    try {
+      await fetch('/api/settings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          lineWidth,
+          colorTheme,
+          pathCutRule,
+          lastPlaySizeWidth: size,
+          lastPlaySizeHeight: size
+        })
+      });
+    } catch (e) {
+      console.error('마지막 플레이 사이즈 저장 실패:', e);
+    }
+  }
+
   // HTML Bindings
   let canvasEl = $state<HTMLCanvasElement | null>(null);
   let gridEl = $state<HTMLDivElement | null>(null);
 
   onMount(() => {
+    let storedUserId = localStorage.getItem('traceit_user_id');
+    if (!storedUserId) {
+      storedUserId = 'user_' + Math.random().toString(36).substring(2, 10);
+      localStorage.setItem('traceit_user_id', storedUserId);
+    }
+    userId = storedUserId;
+
     const urlParams = new URLSearchParams(window.location.search);
     const urlSeed = urlParams.get('seed');
     if (urlSeed) {
@@ -186,6 +212,7 @@
       const data = await res.json();
       level = data;
       boardSize = data.width;
+      updateSettingsSizeOnly(data.width);
 
       // Initialize paths
       committedPaths = {};
@@ -1075,6 +1102,7 @@
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          userId,
           levelId: level.id,
           success: true,
           moveCount,
