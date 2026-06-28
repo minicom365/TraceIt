@@ -321,11 +321,11 @@
 
     let minNcdi = 0;
     let maxNcdi = 100;
-    if (selectedDifficulty === 'Very Easy') { minNcdi = 0; maxNcdi = 20; }
-    else if (selectedDifficulty === 'Easy') { minNcdi = 21; maxNcdi = 40; }
-    else if (selectedDifficulty === 'Medium') { minNcdi = 41; maxNcdi = 60; }
-    else if (selectedDifficulty === 'Hard') { minNcdi = 61; maxNcdi = 80; }
-    else if (selectedDifficulty === 'Very Hard') { minNcdi = 81; maxNcdi = 120; }
+    if (selectedDifficulty === 'Very Easy') { minNcdi = 0; maxNcdi = 15; }
+    else if (selectedDifficulty === 'Easy') { minNcdi = 16; maxNcdi = 30; }
+    else if (selectedDifficulty === 'Medium') { minNcdi = 31; maxNcdi = 45; }
+    else if (selectedDifficulty === 'Hard') { minNcdi = 46; maxNcdi = 60; }
+    else if (selectedDifficulty === 'Very Hard') { minNcdi = 61; maxNcdi = 120; }
 
     while (attempts < maxAttempts) {
       attempts++;
@@ -1549,7 +1549,7 @@
   <div class="dashboard">
     <!-- Main Board -->
     <section class="card board-card">
-      {#if level}
+      {#if level && !isSyncingSettings}
         <div class="stats-row">
           <div class="stat-box">
             <span class="label">난이도</span>
@@ -1628,7 +1628,7 @@
         </div>
       {:else}
         <div class="loading-state">
-          <p>레벨 데이터를 불러오는 중...</p>
+          <p>맵 생성 중...</p>
         </div>
       {/if}
     </section>
@@ -1642,11 +1642,11 @@
           <div class="setting-item">
             <label style="font-size: 0.85rem; color: var(--text-muted); margin-bottom: 0.3rem; display: block;">목표 난이도</label>
             <select bind:value={selectedDifficulty} disabled={isReplaying || isSyncingSettings} style="width: 100%;">
-              <option value="Very Easy">Very Easy (NCDI ≤ 20)</option>
-              <option value="Easy">Easy (21–40)</option>
-              <option value="Medium">Medium (41–60)</option>
-              <option value="Hard">Hard (61–80)</option>
-              <option value="Very Hard">Very Hard (81+)</option>
+              <option value="Very Easy">Very Easy (NCDI ≤ 15)</option>
+              <option value="Easy">Easy (16–30)</option>
+              <option value="Medium">Medium (31–45)</option>
+              <option value="Hard">Hard (46–60)</option>
+              <option value="Very Hard">Very Hard (61+)</option>
             </select>
           </div>
           <div style="display: flex; gap: 0.5rem;">
