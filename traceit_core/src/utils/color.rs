@@ -97,7 +97,11 @@ pub fn get_procedural_color(
     };
     let start = start_color.unwrap_or(default_start);
 
-    let default_dist = vec![137.507764, -10.0, -5.0]; // 황금각 기본 오프셋
+    let default_dist = if color_space == "oklch" {
+        vec![-0.05, -0.05, 137.507764]
+    } else {
+        vec![137.507764, -10.0, -5.0]
+    };
     let dist = distance.unwrap_or(default_dist);
 
     let h_start = if color_space == "oklch" { start[2] } else { start[0] };
@@ -150,6 +154,9 @@ pub fn get_procedural_color(
             }
         }
 
+        // 회전당 밝기 감색 적용 (한 바퀴당 6.5% 감산, 최소 25%)
+        final_l = (final_l - factor_f * 6.5).max(25.0);
+
         let rounded_h = (hue * 10.0).round() / 10.0;
         let rounded_s = (final_s * 10.0).round() / 10.0;
         let rounded_l = (final_l * 10.0).round() / 10.0;
@@ -191,6 +198,9 @@ pub fn get_procedural_color(
                 }
             }
         }
+
+        // 회전당 밝기 감색 적용 (한 바퀴당 0.065 감산, 최소 0.25)
+        l_val = (l_val - factor_f * 0.065).max(0.25);
 
         let rounded_l = (l_val * 1000.0).round() / 1000.0;
         let rounded_c = (c_val * 1000.0).round() / 1000.0;

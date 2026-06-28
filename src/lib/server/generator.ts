@@ -48,7 +48,7 @@ export async function generateLevel(
   const cmd = `"${cliPath}" generate ${width} ${minK} ${maxK} ${seedVal}`;
   
   return new Promise((resolve, reject) => {
-    exec(cmd, { timeout: 10000, windowsHide: true }, (err, stdout, stderr) => {
+    exec(cmd, { timeout: 10000, windowsHide: true }, (err: any, stdout: string, stderr: string) => {
       if (err) {
         return reject(new Error(`Rust CLI 실행 실패: ${err.message}\n출력: ${stderr}`));
       }

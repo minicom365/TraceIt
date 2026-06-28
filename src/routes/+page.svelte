@@ -3,20 +3,73 @@
 -->
 <script lang="ts">
   import { onMount, tick } from 'svelte';
+  import { 
+    interpolatePath as engineInterpolatePath, 
+    processIntersection as engineProcessIntersection, 
+    rollbackPath as engineRollbackPath, 
+    getNextCell as engineGetNextCell, 
+    isNormalAdjacent as engineIsNormalAdjacent, 
+    getDirection as engineGetDirection,
+    simulatePackets,
+    type EngineLevel
+  } from '$lib/shared/traceEngine';
+  import { getProceduralColor } from '$lib/shared/color';
+
+  // --- 사용자 설정 테이블 (동적 연관 변수) ---
+  // 경로 폭과 삽입(진입) 임계값들은 서로 강한 기하학적 연관관계를 가집니다.
+  const TraceConfig = $state({
+    pathWidthRatio: 0.3, // 기본 렌더링 선 폭 (셀 크기 대비)
+    
+    get normalInsertionThreshold() {
+      // 빈 공간 진입 시 정식 셀로 승격되는 진행도 (선 폭이 넓을수록 빨리 승격)
+      // 기준 0.3 폭일 때 약 0.745 : 1.0 - (0.3 * 0.85) = 0.745
+      return 1.0 - (this.pathWidthRatio * 0.85);
+    },
+    
+    get collisionInsertionThreshold() {
+      // 타 경로와 충돌(절단) 시 진입 임계값
+      // 애니메이션 꼬리가 상대 궤적 외곽선에 닿는 기하학적 최소 거리
+      // = (중심에서 경계까지 0.5) - (상대 선 폭의 절반) 
+      // 기준 0.3 폭일 때 : 0.5 - 0.15 = 0.35
+      return 0.5 - (this.pathWidthRatio / 2);
+    }
+  });
 
   // Svelte 5 States
   let currentSeed = $state(Math.random().toString(36).substring(2, 10));
-  let seedInput = $state(currentSeed);
+  let seedInput = $state('');
   let level = $state<any>(null);
+
+  // Derived helper states matching elements list
+  let endpoints = $derived(
+    level?.elements?.filter((e: any) => e.type === 'endpoint').map((e: any, idx: number) => ({
+      colorId: idx + 1,
+      start: e.cells[0],
+      end: e.cells[1],
+      color: getProceduralColor(idx, 'oklch', colorTheme).hex
+    })) || []
+  );
+  let obstacles = $derived(level?.elements?.find((e: any) => e.type === 'obstacle')?.cells || []);
+  let bridges = $derived(level?.elements?.find((e: any) => e.type === 'bridge')?.cells || []);
+  let warps = $derived(
+    level?.elements?.filter((e: any) => e.type === 'warp').map((e: any, idx: number) => ({
+      cellA: e.cells[0],
+      cellB: e.cells[1],
+      color: getProceduralColor(idx + 10, 'oklch', colorTheme).hex
+    })) || []
+  );
+
   let activeColorId = $state<number | null>(null);
   
   let committedPaths = $state<Record<number, number[]>>({});
   let draftPaths = $state<Record<number, number[]>>({});
   let draftPath = $state<number[]>([]);
+  let originalCommittedPaths = $state<Record<number, number[]>>({});
   let undoHistory = $state<Record<number, number[]>[]>([]);
   
   let moveCount = $state(0);
   let gameTimer = $state(0);
+  let currentDragSessionId = 0;
   let isReplaying = $state(false);
   let timerInterval: any = null;
   let gameStartTime = $state(0);
@@ -24,17 +77,75 @@
   let packetLog = $state<any[]>([]);
   let debugLogs = $state<Array<{ text: string; type: string }>>([]);
   let showClearModal = $state(false);
+  let showSettingsModal = $state(false);
   let validationError = $state<string | null>(null);
   let boardSize = $state(5);
+  let currentClientX = 0;
+  let currentClientY = 0;
+  let mouseX = $state(0);
+  let mouseY = $state(0);
+  let currentDragStartPacketIdx = -1;
+
+  // 사용자 환경 설정 변수
+  let lineWidth = $state(0.3);
+  let colorTheme = $state('vivid');
+  let pathCutRule = $state('touch');
+  let isSyncingSettings = $state(false);
+
+  async function updateSettings() {
+    isSyncingSettings = true;
+    try {
+      await fetch('/api/settings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          lineWidth,
+          colorTheme,
+          pathCutRule,
+          lastPlaySizeWidth: boardSize,
+          lastPlaySizeHeight: boardSize
+        })
+      });
+      TraceConfig.pathWidthRatio = lineWidth;
+      if (level && currentSeed) {
+        const res = await fetch(`/api/level?seed=${encodeURIComponent(currentSeed)}&width=${boardSize}&height=${boardSize}`);
+        if (res.ok) {
+          const data = await res.json();
+          level.elements = data.elements;
+        }
+      }
+      drawPaths();
+    } catch (e) {
+      console.error('설정 저장 실패:', e);
+    } finally {
+      isSyncingSettings = false;
+    }
+  }
 
   // HTML Bindings
   let canvasEl = $state<HTMLCanvasElement | null>(null);
   let gridEl = $state<HTMLDivElement | null>(null);
 
-
-
   onMount(() => {
-    loadLevelBySeed(currentSeed);
+    async function loadSettingsAndLevel() {
+      try {
+        const res = await fetch('/api/settings');
+        if (res.ok) {
+          const settings = await res.json();
+          lineWidth = settings.lineWidth;
+          colorTheme = settings.colorTheme;
+          pathCutRule = settings.pathCutRule;
+          boardSize = settings.lastPlaySizeWidth;
+          TraceConfig.pathWidthRatio = lineWidth;
+        }
+      } catch (e) {
+        console.error('설정 로드 실패:', e);
+      }
+      loadLevelBySeed(currentSeed);
+    }
+
+    seedInput = currentSeed;
+    loadSettingsAndLevel();
     window.addEventListener('resize', resizeCanvas);
     setupPointerEvents();
     
@@ -73,7 +184,8 @@
       // Initialize paths
       committedPaths = {};
       draftPaths = {};
-      level.endpoints.forEach((ep: any) => {
+      originalCommittedPaths = {};
+      endpoints.forEach((ep: any) => {
         committedPaths[ep.colorId] = [];
         draftPaths[ep.colorId] = [];
       });
@@ -83,12 +195,16 @@
       moveCount = 0;
       gameTimer = 0;
       packetLog = [];
+      serverSimulatedPaths = null;
+      localSimulatedPaths = null;
+      failedPacketIdx = null;
+      debugViewerValidationError = null;
       debugLogs = [];
 
       gameStartTime = Date.now();
       timerInterval = setInterval(() => {
-        if (!isReplaying) {
-          gameTimer = Math.floor((Date.now() - gameStartTime) / 1000);
+        if (!isReplaying && !showClearModal) {
+          gameTimer++;
         }
       }, 1000);
 
@@ -108,6 +224,21 @@
     canvasEl.height = rect.height;
     drawPaths();
   }
+
+  const getEngineLevel = (): EngineLevel => {
+    if (!level) {
+      return {
+        width: 0,
+        height: 0,
+        elements: []
+      };
+    }
+    return {
+      width: level.width,
+      height: level.height,
+      elements: level.elements
+    };
+  };
 
   function setupPointerEvents() {
     let isDrawing = false;
@@ -132,36 +263,47 @@
       return -1;
     };
 
-    const interpolatePath = (from: number, to: number, width: number): number[] => {
-      const path: number[] = [];
-      let currR = Math.floor(from / width);
-      let currC = from % width;
-      const targetR = Math.floor(to / width);
-      const targetC = to % width;
+    const getCellCenter = (cellIndex: number): { x: number; y: number } | null => {
+      if (!level || !gridEl) return null;
+      const r = Math.floor(cellIndex / level.width);
+      const c = cellIndex % level.width;
+      
+      const gridRect = gridEl.getBoundingClientRect();
+      const cellW = gridRect.width / level.width;
+      const cellH = gridRect.height / level.height;
+      
+      const x = gridRect.left + c * cellW + cellW / 2;
+      const y = gridRect.top + r * cellH + cellH / 2;
+      return { x, y };
+    };
 
-      let limit = 40; // Safety threshold
-      while ((currR !== targetR || currC !== targetC) && limit > 0) {
-        limit--;
-        if (currC < targetC) currC++;
-        else if (currC > targetC) currC--;
-        else if (currR < targetR) currR++;
-        else if (currR > targetR) currR--;
-        
-        path.push(currR * width + currC);
-      }
-      return path;
+    const interpolatePath = (from: number, to: number, width: number): number[] => {
+      if (!level) return [];
+      const engineLevel = getEngineLevel();
+      const gridRect = gridEl ? gridEl.getBoundingClientRect() : null;
+      return engineInterpolatePath(from, to, engineLevel, activeColorId!, committedPaths, draftPath, {
+        currentClientX,
+        currentClientY,
+        cellCenterFn: getCellCenter,
+        gridRect: gridRect ? {
+          left: gridRect.left,
+          top: gridRect.top,
+          width: gridRect.width,
+          height: gridRect.height
+        } : null
+      }, pathCutRule);
     };
 
     const startDraw = (clientX: number, clientY: number) => {
       if (isReplaying || !level) return;
       const idx = getCellIndex(clientX, clientY);
-      if (idx === -1 || level.obstacles.includes(idx)) return;
+      if (idx === -1 || obstacles.includes(idx)) return;
 
       let targetColorId = null;
       let startFromIdx = -1;
 
       // Check endpoints
-      const ep = level.endpoints.find((e: any) => e.start === idx || e.end === idx);
+      const ep = endpoints.find((e: any) => e.start === idx || e.end === idx);
       if (ep) {
         targetColorId = ep.colorId;
         startFromIdx = idx;
@@ -177,33 +319,33 @@
       }
 
       if (targetColorId) {
+        if (gridEl) {
+          const gridRect = gridEl.getBoundingClientRect();
+          mouseX = clientX - gridRect.left;
+          mouseY = clientY - gridRect.top;
+        }
         isDrawing = true;
         activeColorId = targetColorId;
         
         pushToUndoStack();
 
+        originalCommittedPaths = JSON.parse(JSON.stringify(committedPaths));
         draftPaths = JSON.parse(JSON.stringify(committedPaths));
+
+        const ep = endpoints.find((e: any) => e.colorId === targetColorId);
         const existingPath = committedPaths[targetColorId];
-        const elemIdx = existingPath.indexOf(startFromIdx);
-        if (elemIdx !== -1) {
-          const isAtStartEndpoint = elemIdx === 0;
-          const isAtEndEndpoint = elemIdx === existingPath.length - 1;
-          
-          if (isAtStartEndpoint) {
-            // Treat as modification: reverse the path so it starts from the other end, keeping the path intact
-            draftPath = [...existingPath].reverse();
-          } else if (isAtEndEndpoint) {
-            // Treat as modification: keep the path intact as is (starts from existingPath[0])
-            draftPath = [...existingPath];
-          } else {
-            // Split path: check if completed
-            const ep = level.endpoints.find((e: any) => e.colorId === targetColorId);
+        const isClickingEndpoint = ep && (ep.start === startFromIdx || ep.end === startFromIdx);
+
+        if (existingPath && existingPath.length > 0 && !isClickingEndpoint) {
+          // 기존 경로가 있고, 끝점 닷이 아닌 '중간 경로'에서 드래그를 시작한 경우 -> 수정 모드
+          const elemIdx = existingPath.indexOf(startFromIdx);
+          if (elemIdx !== -1) {
             const isStartEpAttached = existingPath[0] === ep.start || existingPath[0] === ep.end;
             const isEndEpAttached = existingPath[existingPath.length - 1] === ep.start || existingPath[existingPath.length - 1] === ep.end;
             const isCompleted = isStartEpAttached && isEndEpAttached;
 
             if (isCompleted) {
-              // Completed: longer subpath survives
+              // 완성된 선의 중간을 잡은 경우: s, e 어느 쪽에 치우쳐 있든 더 긴 경로를 남깁니다.
               const pathA = existingPath.slice(0, elemIdx + 1);
               const pathB = existingPath.slice(elemIdx);
               if (pathB.length > pathA.length) {
@@ -212,7 +354,7 @@
                 draftPath = pathA;
               }
             } else {
-              // Incomplete: always keep the side attached to the endpoint to prevent isolated fragments
+              // 미완성 경로의 중간을 잡은 경우: 닷에 닿아 있는 쪽 절반을 살려 고아 경로를 방지합니다.
               if (isStartEpAttached) {
                 draftPath = existingPath.slice(0, elemIdx + 1);
               } else {
@@ -220,19 +362,30 @@
                 draftPath = [...pathB].reverse();
               }
             }
+          } else {
+            draftPath = [startFromIdx];
           }
         } else {
+          // 기존 경로가 없거나, 끝점 닷에서 드래그를 새로 시작한 경우 -> 처음부터 새로 그리기
           draftPath = [startFromIdx];
         }
-        draftPaths[activeColorId] = draftPath;
+        draftPaths[activeColorId!] = draftPath;
 
         // Start Packet Log
         const now = Date.now();
         lastMoveTime = now;
         const startQuotient = Math.floor((now - gameStartTime) / 100);
+        
+        // Remove draftHistory init here
+
+        // [사양서 1.2] 순수 moves 기반 검증을 위해 dragSessionId와 기본 정보로만 구성된 경량화 패킷으로 세션을 개시합니다.
+        currentDragSessionId++;
+        currentDragStartPacketIdx = packetLog.length;
         packetLog = [...packetLog, {
           quotient: startQuotient,
           startCell: startFromIdx,
+          colorId: targetColorId,
+          dragSessionId: currentDragSessionId,
           moves: []
         }];
 
@@ -244,19 +397,66 @@
     const moveDraw = (clientX: number, clientY: number) => {
       if (!isDrawing || activeColorId === null || !level) return;
       const idx = getCellIndex(clientX, clientY);
-      if (idx === -1) return;
+      const isBacktrack = draftPath.includes(idx);
+
+      if (gridEl) {
+        const gridRect = gridEl.getBoundingClientRect();
+        mouseX = clientX - gridRect.left;
+        mouseY = clientY - gridRect.top;
+      }
+
+      if (idx === -1) {
+        drawPaths();
+        return;
+      }
 
       const lastCell = draftPath[draftPath.length - 1];
-      if (lastCell === idx) return;
+      if (lastCell === idx) {
+        drawPaths();
+        return;
+      }
+
+      // 일반적인 직선/계단형 전진 시, 마우스 도달진행도가 70% 이상인 경우에만 정식 셀 삽입 허용
+      const lp = getCellCenter(lastCell);
+      const tp = getCellCenter(idx);
+      if (lp && tp && canvasEl && gridEl) {
+        const gridRect = gridEl.getBoundingClientRect();
+        const cellW = gridRect.width / level.width;
+        const cellH = gridRect.height / level.height;
+        const lastX = lp.x - gridRect.left;
+        const lastY = lp.y - gridRect.top;
+        
+        let pct = 0;
+        if (Math.abs(tp.x - lp.x) > 2) {
+          pct = Math.abs(mouseX - lastX) / cellW;
+        } else if (Math.abs(tp.y - lp.y) > 2) {
+          pct = Math.abs(mouseY - lastY) / cellH;
+        }
+        
+        // 1칸 인접 진입 시 마우스가 70% 미만 차올랐다면 정식 셀로 갱신하지 않고 LERP 렌더링만 수행하되,
+        // 진입하려는 셀이 다른 색상의 경로를 절단해야 하는 충돌 위치라면 최소 30%만 진입해도 즉시 승격하여 충돌 컷을 유도함
+        const isTargetOccupied = Object.entries(committedPaths).some(([cIdStr, p]) => {
+          return parseInt(cIdStr) !== activeColorId && p.includes(idx);
+        });
+        const threshold = isTargetOccupied ? TraceConfig.collisionInsertionThreshold : TraceConfig.normalInsertionThreshold;
+
+        const dist = Math.abs(Math.floor(lastCell / level.width) - Math.floor(idx / level.width)) + 
+                     Math.abs((lastCell % level.width) - (idx % level.width));
+        const isBacktrack = draftPath.includes(idx);
+        if (!isBacktrack && dist === 1 && pct < threshold) {
+          drawPaths(); // 꼬리 애니메이션 실시간 렌더링
+          return;
+        }
+      }
 
       const intermediateCells = interpolatePath(lastCell, idx, level.width);
       if (intermediateCells.length === 0) return;
 
       let currentLastCell = lastCell;
       for (const next of intermediateCells) {
-        if (level.obstacles.includes(next)) break;
+        if (obstacles.includes(next)) break;
 
-        const ep = level.endpoints.find((e: any) => e.colorId === activeColorId);
+        const ep = endpoints.find((e: any) => e.colorId === activeColorId);
         const idxInPath = draftPath.indexOf(next);
 
         // 1. Check if the path is already completed
@@ -264,17 +464,16 @@
           (draftPath[0] === ep.start && draftPath[draftPath.length - 1] === ep.end) ||
           (draftPath[0] === ep.end && draftPath[draftPath.length - 1] === ep.start)
         );
-        if (isCompleted && idxInPath === -1) {
-          // Ignore extension past the end handle of a completed flow
+        if (isCompleted && idxInPath === -1 && !isBacktrack) {
           break;
         }
 
         // 2. Check other color's endpoints
-        const otherEp = level.endpoints.find((e: any) => e.colorId !== activeColorId && (e.start === next || e.end === next));
+        const otherEp = endpoints.find((e: any) => e.colorId !== activeColorId && (e.start === next || e.end === next));
         if (otherEp) break;
 
         // 3. Bridge validation
-        if (level.bridges.includes(currentLastCell) && draftPath.length >= 2) {
+        if (bridges.includes(currentLastCell) && draftPath.length >= 2) {
           const entryCell = draftPath[draftPath.length - 2];
           const entryDir = getDirection(entryCell, currentLastCell);
           const currentDir = getDirection(currentLastCell, next);
@@ -283,10 +482,6 @@
 
         if (idxInPath !== -1) {
           // Backtracking
-          draftPath = draftPath.slice(0, idxInPath + 1);
-          draftPaths[activeColorId] = draftPath;
-          addLog(`자가 교차: 인덱스 ${next}로 잘라내기`, 'system');
-        } else {
           const dir = getDirection(currentLastCell, next);
           const now = Date.now();
           let delta = now - lastMoveTime;
@@ -296,6 +491,8 @@
             packetLog = [...packetLog, {
               quotient: newQuotient,
               startCell: currentLastCell,
+              colorId: activeColorId,
+              dragSessionId: currentDragSessionId,
               moves: []
             }];
             delta = 0;
@@ -307,30 +504,77 @@
           }
           lastMoveTime = now;
 
-          // Collision overwrite
-          for (const [colorIdStr, path] of Object.entries(draftPaths)) {
-            const cId = parseInt(colorIdStr);
-            if (cId !== activeColorId && path.includes(next)) {
-              const touchIdx = path.indexOf(next);
-              draftPaths[cId] = path.slice(0, touchIdx);
-              addLog(`색상 ${cId} 선 덮어쓰기 잘림`, 'system');
-            }
+          draftPath = draftPath.slice(0, idxInPath + 1);
+          addLog(`자가 교차: 인덱스 ${next}로 잘라내기`, 'system');
+        } else {
+          const dir = getDirection(currentLastCell, next);
+          const now = Date.now();
+          let delta = now - lastMoveTime;
+
+          if (delta > 255) {
+            const newQuotient = Math.floor((now - gameStartTime) / 100);
+            packetLog = [...packetLog, {
+              quotient: newQuotient,
+              startCell: currentLastCell,
+              colorId: activeColorId,
+              dragSessionId: currentDragSessionId,
+              moves: []
+            }];
+            delta = 0;
           }
 
+          const latestPacket = packetLog[packetLog.length - 1];
+          if (latestPacket) {
+            latestPacket.moves.push({ delta: Math.min(delta, 255), direction: dir });
+          }
+          lastMoveTime = now;
+
           draftPath = [...draftPath, next];
-          draftPaths[activeColorId] = draftPath;
 
           // Warp portals
-          const warp = level.warps.find((w: any) => w.cellA === next || w.cellB === next);
+          const warp = warps.find((w: any) => w.cellA === next || w.cellB === next);
           if (warp) {
             const dest = warp.cellA === next ? warp.cellB : warp.cellA;
             draftPath = [...draftPath, dest];
-            draftPaths[activeColorId] = draftPath;
             addLog(`워프 관문 순간이동: ${next} -> ${dest}`, 'system');
           }
         }
         currentLastCell = draftPath[draftPath.length - 1];
       }
+
+      // [실시간 궤적 훼손 복원 및 중앙영역 트리거 침범 필터 적용]
+      const engineLevel = getEngineLevel();
+      const gridRect = gridEl ? gridEl.getBoundingClientRect() : null;
+      const nextDraftPaths = engineProcessIntersection(
+        originalCommittedPaths,
+        activeColorId,
+        draftPath,
+        engineLevel,
+        {
+          clientX,
+          clientY,
+          cellCenterFn: getCellCenter,
+          gridRect: gridRect ? {
+            left: gridRect.left,
+            top: gridRect.top,
+            width: gridRect.width,
+            height: gridRect.height
+          } : null
+        },
+        pathCutRule
+      );
+
+      for (const [cIdStr, path] of Object.entries(nextDraftPaths)) {
+        const cId = parseInt(cIdStr);
+        if (cId !== activeColorId) {
+          const origPath = originalCommittedPaths[cId] || [];
+          if (origPath.length > path.length) {
+            addLog(`색상 ${cId} 선 덮어쓰기 잘림 (중앙 영역 트리거)`, 'system');
+          }
+        }
+      }
+      draftPaths = nextDraftPaths;
+
       drawPaths();
     };
 
@@ -339,7 +583,7 @@
       isDrawing = false;
 
       if (activeColorId !== null) {
-        const ep = level.endpoints.find((e: any) => e.colorId === activeColorId);
+        const ep = endpoints.find((e: any) => e.colorId === activeColorId);
         
         // We allow committing incomplete paths as long as it has elements
         if (draftPath.length >= 1) {
@@ -359,9 +603,12 @@
             addLog(`색상 ${activeColorId} 미완성 경로 저장`, 'system');
           }
         } else {
-          draftPaths = JSON.parse(JSON.stringify(committedPaths));
-          packetLog = packetLog.slice(0, -1);
-          addLog('드래그 무효화 롤백', 'system');
+          draftPaths = engineRollbackPath(committedPaths, activeColorId);
+          if (currentDragStartPacketIdx !== -1) {
+            // [사양서 1.3] 취소된 세션의 패킷을 패킷 로그에서 완전히 제외하여 불필요한 네트워크 전송과 유휴 시뮬레이션을 방지합니다.
+            packetLog = packetLog.slice(0, currentDragStartPacketIdx);
+          }
+          addLog('드래그 무효화 롤백 처리 (패킷 로그 제외)', 'system');
         }
 
         activeColorId = null;
@@ -373,22 +620,76 @@
 
     // Attach listeners
     window.addEventListener('mousedown', (e) => {
+      if (isSyncingSettings) return;
+      currentClientX = e.clientX;
+      currentClientY = e.clientY;
       if (gridEl && gridEl.contains(e.target as Node)) {
         startDraw(e.clientX, e.clientY);
       }
     });
-    window.addEventListener('mousemove', (e) => moveDraw(e.clientX, e.clientY));
-    window.addEventListener('mouseup', endDraw);
+    window.addEventListener('mousemove', (e) => {
+      if (isSyncingSettings) return;
+      currentClientX = e.clientX;
+      currentClientY = e.clientY;
+      if (gridEl) {
+        const gridRect = gridEl.getBoundingClientRect();
+        mouseX = e.clientX - gridRect.left;
+        mouseY = e.clientY - gridRect.top;
+      }
+      moveDraw(e.clientX, e.clientY);
+      drawPaths();
+    });
+    window.addEventListener('mouseup', () => {
+      if (isSyncingSettings) return;
+      endDraw();
+    });
 
     window.addEventListener('touchstart', (e) => {
-      if (gridEl && gridEl.contains(e.target as Node) && e.touches.length > 0) {
-        startDraw(e.touches[0].clientX, e.touches[0].clientY);
+      if (isSyncingSettings) return;
+      if (e.touches.length > 0) {
+        currentClientX = e.touches[0].clientX;
+        currentClientY = e.touches[0].clientY;
+        if (gridEl && gridEl.contains(e.target as Node)) {
+          startDraw(e.touches[0].clientX, e.touches[0].clientY);
+        }
       }
     });
     window.addEventListener('touchmove', (e) => {
-      if (e.touches.length > 0) moveDraw(e.touches[0].clientX, e.touches[0].clientY);
+      if (isSyncingSettings) return;
+      if (e.touches.length > 0) {
+        currentClientX = e.touches[0].clientX;
+        currentClientY = e.touches[0].clientY;
+        if (gridEl) {
+          const gridRect = gridEl.getBoundingClientRect();
+          mouseX = e.touches[0].clientX - gridRect.left;
+          mouseY = e.touches[0].clientY - gridRect.top;
+        }
+        moveDraw(e.touches[0].clientX, e.touches[0].clientY);
+        drawPaths();
+      }
     });
-    window.addEventListener('touchend', endDraw);
+    window.addEventListener('touchend', () => {
+      if (isSyncingSettings) return;
+      endDraw();
+    });
+  }
+
+  function getNextCell(cell: number, dir: number): number {
+    if (!level) return -1;
+    const r = Math.floor(cell / level.width);
+    const c = cell % level.width;
+    let targetR = r;
+    let targetC = c;
+    
+    if (dir === 0) targetR--;
+    else if (dir === 1) targetR++;
+    else if (dir === 2) targetC--;
+    else if (dir === 3) targetC++;
+
+    if (targetR >= 0 && targetR < level.height && targetC >= 0 && targetC < level.width) {
+      return targetR * level.width + targetC;
+    }
+    return -1;
   }
 
   function isAdjacent(cellA: number, cellB: number) {
@@ -398,7 +699,7 @@
     const norm = (Math.abs(rA - rB) + Math.abs(cA - cB)) === 1;
     if (norm) return true;
 
-    const warp = level.warps.find((w: any) => (w.cellA === cellA && w.cellB === cellB) || (w.cellA === cellB && w.cellB === cellA));
+    const warp = warps.find((w: any) => (w.cellA === cellA && w.cellB === cellB) || (w.cellA === cellB && w.cellB === cellA));
     return !!warp;
   }
 
@@ -419,18 +720,22 @@
   }
 
   function undoAction() {
-    if (undoHistory.length > 0 && !isReplaying) {
+    if (isSyncingSettings || isReplaying) return;
+    if (undoHistory.length > 0) {
       committedPaths = undoHistory.pop()!;
       draftPaths = JSON.parse(JSON.stringify(committedPaths));
       moveCount++;
-      packetLog = packetLog.slice(0, -1);
+      if (packetLog.length > 0) {
+        const lastSessionId = packetLog[packetLog.length - 1].dragSessionId;
+        packetLog = packetLog.filter(p => p.dragSessionId !== lastSessionId);
+      }
       drawPaths();
       addLog('[Undo] 궤적 1회 실행 취소', 'system');
     }
   }
 
   function resetLevel() {
-    if (isReplaying) return;
+    if (isSyncingSettings || isReplaying) return;
     loadLevelBySeed(currentSeed);
     addLog('[초기화] 현재 스테이지 리셋', 'system');
   }
@@ -446,13 +751,21 @@
     
     const pathsToRender = activeColorId !== null ? draftPaths : committedPaths;
 
-    for (const [colorIdStr, path] of Object.entries(pathsToRender)) {
-      if (!path || path.length < 2) continue;
-      const ep = level.endpoints.find((e: any) => e.colorId === parseInt(colorIdStr));
+    const sortedEntries = Object.entries(pathsToRender).sort((a, b) => {
+      if (activeColorId !== null) {
+        if (parseInt(a[0]) === activeColorId) return 1;
+        if (parseInt(b[0]) === activeColorId) return -1;
+      }
+      return 0;
+    });
+
+    for (const [colorIdStr, path] of sortedEntries) {
+      if (!path || path.length < 1) continue;
+      const ep = endpoints.find((e: any) => e.colorId === parseInt(colorIdStr));
       if (!ep) continue;
 
       ctx.strokeStyle = ep.color;
-      ctx.lineWidth = cellW * 0.35;
+      ctx.lineWidth = cellW * TraceConfig.pathWidthRatio;
       ctx.lineCap = 'round';
       ctx.lineJoin = 'round';
       ctx.shadowColor = ep.color;
@@ -461,10 +774,19 @@
       ctx.beginPath();
       for (let i = 0; i < path.length; i++) {
         const idx = path[i];
-        const r = Math.floor(idx / level.width) + 0.5;
-        const c = (idx % level.width) + 0.5;
-        const px = c * cellW;
-        const py = r * cellH;
+        
+        let px = 0;
+        let py = 0;
+        const cellEl = gridEl?.children[idx] as HTMLElement;
+        if (cellEl) {
+          px = cellEl.offsetLeft + cellEl.offsetWidth / 2;
+          py = cellEl.offsetTop + cellEl.offsetHeight / 2;
+        } else {
+          const r = Math.floor(idx / level.width) + 0.5;
+          const c = (idx % level.width) + 0.5;
+          px = c * cellW;
+          py = r * cellH;
+        }
 
         const isWarp = i > 0 && !isNormalAdjacent(path[i-1], idx);
         if (isWarp) {
@@ -476,10 +798,159 @@
           if (i === 0) ctx.moveTo(px, py);
           else ctx.lineTo(px, py);
         }
+
+        // 활성 드래그 경로의 꼬리를 상하좌우 인접 유효 셀 방향으로만 진행률 연산하여 LERP 연장
+        if (i === path.length - 1 && activeColorId === parseInt(colorIdStr) && canvasEl) {
+          const ep = endpoints.find((e: any) => e.colorId === activeColorId);
+          const isFlowCompleted = ep && path.length >= 2 && (
+            (path[0] === ep.start && path[path.length - 1] === ep.end) ||
+            (path[0] === ep.end && path[path.length - 1] === ep.start)
+          );
+          if (!isFlowCompleted) {
+            const dx = mouseX - px;
+            const dy = mouseY - py;
+            if (Math.abs(dx) > 2 || Math.abs(dy) > 2) {
+              const isHorizontal = Math.abs(dx) > Math.abs(dy);
+              const r = Math.floor(idx / level.width);
+              const c = idx % level.width;
+              let targetIdx = -1;
+
+              if (isHorizontal) {
+                const stepC = dx > 0 ? 1 : -1;
+                const targetC = c + stepC;
+                if (targetC >= 0 && targetC < level.width) {
+                  targetIdx = r * level.width + targetC;
+                }
+              } else {
+                const stepR = dy > 0 ? 1 : -1;
+                const targetR = r + stepR;
+                if (targetR >= 0 && targetR < level.height) {
+                  targetIdx = targetR * level.width + c;
+                }
+              }
+
+              if (targetIdx !== -1 && !obstacles.includes(targetIdx) && !path.includes(targetIdx)) {
+                // 다른 색상의 endpoints 영역 검사
+                const otherEp = endpoints.find((e: any) => e.colorId !== activeColorId && (e.start === targetIdx || e.end === targetIdx));
+                if (!otherEp) {
+                  const targetEl = gridEl?.children[targetIdx] as HTMLElement;
+                  let tx = 0, ty = 0;
+                  if (targetEl) {
+                    tx = targetEl.offsetLeft + targetEl.offsetWidth / 2;
+                    ty = targetEl.offsetTop + targetEl.offsetHeight / 2;
+                  } else {
+                    const tr = Math.floor(targetIdx / level.width) + 0.5;
+                    const tc = (targetIdx % level.width) + 0.5;
+                    tx = tc * cellW;
+                    ty = tr * cellH;
+                  }
+
+                  let progress = 0;
+                  if (isHorizontal) {
+                    progress = (tx - px !== 0) ? dx / (tx - px) : 0;
+                  } else {
+                    progress = (ty - py !== 0) ? dy / (ty - py) : 0;
+                  }
+                  progress = Math.max(0, Math.min(1, progress));
+
+                  const progX = px + (tx - px) * progress;
+                  const progY = py + (ty - py) * progress;
+                  ctx.lineTo(progX, progY);
+                }
+              }
+            }
+          }
+        }
       }
       ctx.stroke();
     }
     ctx.shadowBlur = 0;
+
+    // 디버그용 서버 복원 궤적 오버레이 그리기 (노란색 얇은 점선)
+    if (serverSimulatedPaths && showServerOverlay && level) {
+      ctx.setLineDash([6, 6]);
+      ctx.lineWidth = cellW * 0.12;
+      ctx.shadowBlur = 0;
+      for (const [colorIdStr, path] of Object.entries(serverSimulatedPaths)) {
+        if (!path || path.length < 1) continue;
+        const ep = endpoints.find((e: any) => e.colorId === parseInt(colorIdStr));
+        if (!ep) continue;
+
+        ctx.strokeStyle = '#eab308'; // Yellow 500
+        ctx.beginPath();
+        for (let i = 0; i < path.length; i++) {
+          const idx = path[i];
+          let px = 0;
+          let py = 0;
+          const cellEl = gridEl?.children[idx] as HTMLElement;
+          if (cellEl) {
+            px = cellEl.offsetLeft + cellEl.offsetWidth / 2;
+            py = cellEl.offsetTop + cellEl.offsetHeight / 2;
+          } else {
+            const r = Math.floor(idx / level.width) + 0.5;
+            const c = (idx % level.width) + 0.5;
+            px = c * cellW;
+            py = r * cellH;
+          }
+
+          const isWarp = i > 0 && !isNormalAdjacent(path[i-1], idx);
+          if (isWarp) {
+            ctx.lineTo(px, py);
+            ctx.stroke();
+            ctx.beginPath();
+            ctx.moveTo(px, py);
+          } else {
+            if (i === 0) ctx.moveTo(px, py);
+            else ctx.lineTo(px, py);
+          }
+        }
+        ctx.stroke();
+      }
+      ctx.setLineDash([]);
+    }
+
+    // 디버그용 로컬 시뮬레이션 궤적 오버레이 그리기 (초록색 얇은 점선)
+    if (localSimulatedPaths && showLocalOverlay && level) {
+      ctx.setLineDash([3, 3]);
+      ctx.lineWidth = cellW * 0.08;
+      ctx.shadowBlur = 0;
+      for (const [colorIdStr, path] of Object.entries(localSimulatedPaths)) {
+        if (!path || path.length < 1) continue;
+        const ep = endpoints.find((e: any) => e.colorId === parseInt(colorIdStr));
+        if (!ep) continue;
+
+        ctx.strokeStyle = '#22c55e'; // Green 500
+        ctx.beginPath();
+        for (let i = 0; i < path.length; i++) {
+          const idx = path[i];
+          let px = 0;
+          let py = 0;
+          const cellEl = gridEl?.children[idx] as HTMLElement;
+          if (cellEl) {
+            px = cellEl.offsetLeft + cellEl.offsetWidth / 2;
+            py = cellEl.offsetTop + cellEl.offsetHeight / 2;
+          } else {
+            const r = Math.floor(idx / level.width) + 0.5;
+            const c = (idx % level.width) + 0.5;
+            px = c * cellW;
+            py = r * cellH;
+          }
+
+          const isWarp = i > 0 && !isNormalAdjacent(path[i-1], idx);
+          if (isWarp) {
+            ctx.lineTo(px, py);
+            ctx.stroke();
+            ctx.beginPath();
+            ctx.moveTo(px, py);
+          } else {
+            if (i === 0) ctx.moveTo(px, py);
+            else ctx.lineTo(px, py);
+          }
+        }
+        ctx.stroke();
+      }
+      ctx.setLineDash([]);
+    }
   }
 
   function isNormalAdjacent(cellA: number, cellB: number) {
@@ -492,7 +963,7 @@
   function getFinishedFlows() {
     if (!level) return 0;
     let finished = 0;
-    level.endpoints.forEach((ep: any) => {
+    endpoints.forEach((ep: any) => {
       const path = committedPaths[ep.colorId];
       if (path && path.length >= 2 && 
           ((path[0] === ep.start && path[path.length - 1] === ep.end) || 
@@ -505,7 +976,7 @@
 
   function getPercentCoverage() {
     if (!level) return '0%';
-    const usableCells = level.width * level.height - level.obstacles.length;
+    const usableCells = level.width * level.height - obstacles.length;
     const filledSet = new Set<number>();
     for (const path of Object.values(committedPaths)) {
       path.forEach(c => filledSet.add(c));
@@ -518,7 +989,7 @@
     
     // Check connection
     let allConnected = true;
-    for (const ep of level.endpoints) {
+    for (const ep of endpoints) {
       const path = committedPaths[ep.colorId];
       const connected = path && path.length >= 2 && (
         (path[0] === ep.start && path[path.length - 1] === ep.end) ||
@@ -534,7 +1005,7 @@
     // Check cells filled
     const usableCells = [];
     for (let i = 0; i < level.width * level.height; i++) {
-      if (!level.obstacles.includes(i)) usableCells.push(i);
+      if (!obstacles.includes(i)) usableCells.push(i);
     }
     const filledSet = new Set<number>();
     for (const path of Object.values(committedPaths)) {
@@ -555,7 +1026,7 @@
     let overlapViolation = false;
     for (const [cell, count] of Object.entries(cellCounts)) {
       const cellIdx = parseInt(cell);
-      if (level.bridges.includes(cellIdx)) {
+      if (bridges.includes(cellIdx)) {
         if (count > 2) overlapViolation = true;
       } else {
         if (count > 1) overlapViolation = true;
@@ -586,13 +1057,26 @@
 
       const data = await res.json();
       if (res.ok && data.success) {
+        serverSimulatedPaths = data.serverSimulatedPaths || null;
         addLog('[서버 검증 완료] 무결성 패킷 검증 성공!', 'success');
         showClearModal = true;
         if (timerInterval) clearInterval(timerInterval);
       } else {
         validationError = data.error || '검증 실패';
+        serverSimulatedPaths = data.serverSimulatedPaths || null;
         addLog(`[서버 검증 거부] ${validationError}`, 'system');
+        
+        console.error("==== TRACEIT INTEGRITY MISMATCH DEBUG ====");
+        console.error("실패 사유:", validationError);
+        console.error("실패한 패킷 인덱스:", data.failedPacketIndex);
+        console.error("보낸 패킷 로그 전문:", JSON.stringify(packetLog, null, 2));
+        console.error("클라이언트 최종 궤적 (committedPaths):", JSON.stringify(committedPaths, null, 2));
+        
+        if (data.failedPacketIndex !== undefined) {
+          addLog(`[디버그] 실패 패킷 인덱스: ${data.failedPacketIndex}`, 'system');
+        }
       }
+      drawPaths();
     } catch (e: any) {
       addLog(`서버 검증 전송 오류: ${e.message}`, 'system');
     }
@@ -607,70 +1091,133 @@
     isReplaying = true;
     addLog('[리플레이] 궤적 재생을 수행합니다...', 'system');
 
-    const originalPaths = JSON.parse(JSON.stringify(committedPaths));
-    level.endpoints.forEach((ep: any) => {
+    // 재생을 위해 기존 궤적 전부 초기화
+    endpoints.forEach((ep: any) => {
       committedPaths[ep.colorId] = [];
     });
     drawPaths();
 
     let packetIdx = 0;
-    let moveIdx = 0;
-    let currentPosition = -1;
+    let historyIdx = 0;
     let activeColor: number | null = null;
+    let currentHistory: number[][] = [];
 
     function step() {
       if (packetIdx >= packetLog.length) {
-        committedPaths = originalPaths;
-        drawPaths();
         isReplaying = false;
-        addLog('[리플레이 완료] 원본 복구됨', 'system');
+        drawPaths();
+        addLog('[리플레이 완료] 궤적 재생이 완료되었습니다.', 'success');
         return;
       }
 
       const packet = packetLog[packetIdx];
-      if (moveIdx === 0) {
-        const ep = level.endpoints.find((e: any) => e.start === packet.startCell || e.end === packet.startCell);
+      
+      // 해당 패킷의 타겟 색상 식별
+      if (historyIdx === 0) {
+        let ep = endpoints.find((e: any) => e.start === packet.startCell || e.end === packet.startCell);
         if (ep) {
           activeColor = ep.colorId;
-          committedPaths[activeColor] = [packet.startCell];
-          currentPosition = packet.startCell;
         } else {
-          packetIdx++;
-          setTimeout(step, 100);
-          return;
-        }
-      }
-
-      if (packet.moves.length === 0 || moveIdx >= packet.moves.length) {
-        packetIdx++;
-        moveIdx = 0;
-        setTimeout(step, 300);
-        return;
-      }
-
-      const move = packet.moves[moveIdx];
-      const nextCell = getNextCell(currentPosition, move.direction);
-
-      if (nextCell !== -1 && !level.obstacles.includes(nextCell)) {
-        if (activeColor !== null) {
-          committedPaths[activeColor].push(nextCell);
-          currentPosition = nextCell;
-          drawPaths();
-
-          const warp = level.warps.find((w: any) => w.cellA === nextCell || w.cellB === nextCell);
-          if (warp) {
-            const dest = warp.cellA === nextCell ? warp.cellB : warp.cellA;
-            committedPaths[activeColor].push(dest);
-            currentPosition = dest;
-            drawPaths();
+          for (const [cIdStr, existingPath] of Object.entries(committedPaths)) {
+            if (existingPath.indexOf(packet.startCell) !== -1) {
+              activeColor = parseInt(cIdStr);
+              break;
+            }
           }
         }
-        moveIdx++;
-        setTimeout(step, Math.max(move.delta, 20));
+
+        if (activeColor === null) {
+          packetIdx++;
+          setTimeout(step, 50);
+          return;
+        }
+
+        // Process the moves dynamically to match traceEngine behavior
+        let virtualHistory: number[][] = [];
+        
+        const epForColor = endpoints.find((e: any) => e.colorId === packet.colorId);
+        const isClickingEndpoint = epForColor && (epForColor.start === packet.startCell || epForColor.end === packet.startCell);
+        let existingPath = committedPaths[packet.colorId] || [];
+        let startIdxInPath = existingPath.indexOf(packet.startCell);
+        
+        let path: number[] = [];
+        const isSameSession = packetIdx > 0 && packetLog[packetIdx - 1].dragSessionId === packet.dragSessionId;
+        
+        if (isSameSession) {
+          path = [...existingPath];
+          if (path.length > 0 && path[path.length - 1] !== packet.startCell) {
+            const idx = path.indexOf(packet.startCell);
+            if (idx !== -1) {
+              path = path.slice(0, idx + 1);
+            }
+          }
+        } else {
+          if (existingPath.length > 0 && !isClickingEndpoint && startIdxInPath !== -1) {
+            const elemIdx = startIdxInPath;
+            const isStartEpAttached = existingPath[0] === epForColor.start || existingPath[0] === epForColor.end;
+            const isEndEpAttached = existingPath[existingPath.length - 1] === epForColor.start || existingPath[existingPath.length - 1] === epForColor.end;
+            if (isStartEpAttached && isEndEpAttached) {
+              const pathA = existingPath.slice(0, elemIdx + 1);
+              const pathB = existingPath.slice(elemIdx);
+              path = pathB.length > pathA.length ? [...pathB].reverse() : pathA;
+            } else {
+              path = isStartEpAttached ? existingPath.slice(0, elemIdx + 1) : [...existingPath.slice(elemIdx)].reverse();
+            }
+          } else {
+            path = [packet.startCell];
+          }
+        }
+
+        let current = path[path.length - 1];
+        virtualHistory.push([...path]);
+        
+        for (const move of packet.moves) {
+          const nextCell = getNextCell(current, move.direction);
+          if (nextCell === -1 || obstacles.includes(nextCell)) break;
+          
+          if (bridges.includes(current) && path.length >= 2) {
+            const entryDir = getDirection(path[path.length - 2], current);
+            if (entryDir !== move.direction) break;
+          }
+          
+          const existingIdx = path.indexOf(nextCell);
+          if (existingIdx !== -1) {
+            path = path.slice(0, existingIdx + 1);
+          } else {
+            path.push(nextCell);
+            const warp = warps.find((w: any) => w.cellA === nextCell || w.cellB === nextCell);
+            if (warp) {
+              const dest = warp.cellA === nextCell ? warp.cellB : warp.cellA;
+              path.push(dest);
+              current = dest;
+              virtualHistory.push([...path]);
+              continue;
+            }
+          }
+          current = nextCell;
+          virtualHistory.push([...path]);
+        }
+        
+        currentHistory = virtualHistory;
+      }
+
+      if (activeColor !== null && historyIdx < currentHistory.length) {
+        const framePath = currentHistory[historyIdx];
+        committedPaths[activeColor] = [...framePath];
+
+        const engineLevel = getEngineLevel();
+        committedPaths = engineProcessIntersection(committedPaths, activeColor, framePath, engineLevel, undefined, pathCutRule);
+
+        drawPaths();
+        historyIdx++;
+        setTimeout(step, 30); // 드래그 궤적 틱 30ms 간격으로 매우 유려하게 재생
       } else {
+        // 현재 패킷 재생 완료 -> 다음 패킷으로 전환
         packetIdx++;
-        moveIdx = 0;
-        setTimeout(step, 100);
+        historyIdx = 0;
+        activeColor = null;
+        currentHistory = [];
+        setTimeout(step, 180);
       }
     }
     step();
@@ -684,14 +1231,88 @@
 
   function handleCustomSeedSubmit(e: Event) {
     e.preventDefault();
+    if (isSyncingSettings || isReplaying) return;
     if (seedInput.trim()) {
       loadLevelBySeed(seedInput.trim());
     }
   }
 
   function generateRandomSeed() {
-    const rand = Math.floor(Math.random() * 99999999);
-    loadLevelBySeed(`Seed_${rand}`);
+    if (isSyncingSettings || isReplaying) return;
+    const rand = Math.random().toString(36).substring(2, 10);
+    loadLevelBySeed(rand);
+  }
+
+  // Diagnostics States & Helpers
+  let serverSimulatedPaths = $state<Record<number, number[]> | null>(null);
+  let localSimulatedPaths = $state<Record<number, number[]> | null>(null);
+  let failedPacketIdx = $state<number | null>(null);
+  let debugViewerValidationError = $state<string | null>(null);
+  let showServerOverlay = $state(true);
+  let showLocalOverlay = $state(true);
+
+  $effect(() => {
+    // showServerOverlay나 showLocalOverlay가 변경되면 캔버스를 다시 그리도록 트리거
+    const _s = showServerOverlay;
+    const _l = showLocalOverlay;
+    drawPaths();
+  });
+
+  $effect(() => {
+    // 사용자 선폭 변경 시 엔진 선폭 실시간 연동 및 재렌더링
+    TraceConfig.pathWidthRatio = lineWidth;
+    drawPaths();
+  });
+
+  function clearDebugViewerStates() {
+    serverSimulatedPaths = null;
+    localSimulatedPaths = null;
+    failedPacketIdx = null;
+    debugViewerValidationError = null;
+    validationError = null;
+    drawPaths();
+  }
+
+  function runLocalSimulation() {
+    if (!level) return;
+    debugViewerValidationError = null;
+    failedPacketIdx = null;
+    
+    const engineLevel = getEngineLevel();
+    const paths: Record<number, number[]> = {};
+    endpoints.forEach((ep: any) => {
+      paths[ep.colorId] = [];
+    });
+
+    const simulationResult = simulatePackets(engineLevel, packetLog, paths);
+    if (!simulationResult.success) {
+      debugViewerValidationError = simulationResult.error;
+      failedPacketIdx = simulationResult.failedPacketIndex;
+      localSimulatedPaths = simulationResult.paths;
+      addLog(`[로컬 디버그 시뮬레이션] 패킷 ${failedPacketIdx} 오류: ${debugViewerValidationError}`, 'system');
+      drawPaths();
+      return;
+    }
+    
+    localSimulatedPaths = simulationResult.paths;
+    addLog(`[로컬 디버그 시뮬레이션] 총 ${packetLog.length}개 패킷 모방 성공!`, 'success');
+    drawPaths();
+  }
+
+  function copyDebugState() {
+    const debugState = {
+      seed: level?.seed,
+      width: level?.width,
+      height: level?.height,
+      endpoints: endpoints,
+      packetLog,
+      committedPaths,
+      serverSimulatedPaths,
+      validationError
+    };
+    navigator.clipboard.writeText(JSON.stringify(debugState, null, 2))
+      .then(() => addLog('디버그 상태가 클립보드에 복사되었습니다.', 'success'))
+      .catch(err => addLog(`복사 실패: ${err}`, 'error'));
   }
 </script>
 
@@ -707,6 +1328,13 @@
     </div>
     
     <div class="header-actions">
+      <button onclick={() => showSettingsModal = true} class="secondary" title="사용자 설정">
+        <svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z"/>
+          <path stroke-linecap="round" stroke-linejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/>
+        </svg>
+        설정
+      </button>
       <button onclick={undoAction} disabled={undoHistory.length === 0 || isReplaying}>
         <svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M9 15L3 9m0 0l6-6M3 9h12a6 6 0 010 12h-3"/></svg>
         뒤로가기
@@ -737,7 +1365,7 @@
           </div>
           <div class="stat-box">
             <span class="label">연결</span>
-            <span class="value">{getFinishedFlows()} / {level.endpoints.length}</span>
+            <span class="value">{getFinishedFlows()} / {endpoints.length}</span>
           </div>
           <div class="stat-box">
             <span class="label">점유</span>
@@ -754,18 +1382,18 @@
             {#each Array(level.width * level.height) as _, i}
               <div 
                 class="grid-cell"
-                class:obstacle={level.obstacles.includes(i)}
-                class:bridge-cell={level.bridges.includes(i)}
+                class:obstacle={obstacles.includes(i)}
+                class:bridge-cell={bridges.includes(i)}
               >
                 <!-- Render Warp Gates -->
-                {#if level.warps.some((w: any) => w.cellA === i || w.cellB === i)}
-                  {@const warp = level.warps.find((w: any) => w.cellA === i || w.cellB === i)}
+                {#if warps.some((w: any) => w.cellA === i || w.cellB === i)}
+                  {@const warp = warps.find((w: any) => w.cellA === i || w.cellB === i)}
                   <div class="warp-gate" style="color: {warp.color};"></div>
                 {/if}
 
                 <!-- Render Endpoints -->
-                {#if level.endpoints.some((e: any) => e.start === i || e.end === i)}
-                  {@const ep = level.endpoints.find((e: any) => e.start === i || e.end === i)}
+                {#if endpoints.some((e: any) => e.start === i || e.end === i)}
+                  {@const ep = endpoints.find((e: any) => e.start === i || e.end === i)}
                   <div class="endpoint-dot" style="background-color: {ep.color}; color: {ep.color};"></div>
                 {/if}
               </div>
@@ -804,8 +1432,6 @@
         <button onclick={generateRandomSeed} class="secondary" disabled={isReplaying}>랜덤 생성</button>
       </section>
 
-
-
       <!-- Logs -->
       <section class="card panel flex-grow">
         <div class="panel-header-row">
@@ -826,6 +1452,167 @@
       </section>
     </aside>
   </div>
+
+  <!-- Integrity Debug Viewer (디버그뷰어) -->
+  <section class="card debug-viewer-card">
+    <div class="debug-viewer-header">
+      <div class="title-area">
+        <div class="live-status-dot"></div>
+        <h2>노선 무결성 정밀 디버그뷰어 (Integrity Diagnostics)</h2>
+      </div>
+      <div class="actions-area">
+        <label class="overlay-toggle-label">
+          <input type="checkbox" bind:checked={showServerOverlay} />
+          서버 점선 표시 (노랑)
+        </label>
+        <label class="overlay-toggle-label">
+          <input type="checkbox" bind:checked={showLocalOverlay} />
+          로컬 점선 표시 (초록)
+        </label>
+        <button onclick={runLocalSimulation} class="small primary">
+          로컬 엔진 시뮬레이션 실행
+        </button>
+        <button onclick={clearDebugViewerStates} class="small secondary">
+          디버그 상태 리셋
+        </button>
+        <button onclick={copyDebugState} class="small secondary">
+          JSON 상태 복사
+        </button>
+      </div>
+    </div>
+
+    <div class="debug-viewer-body">
+      <!-- 1. 패킷 및 시뮬레이션 요약 메타데이터 -->
+      <div class="debug-metadata-grid">
+        <div class="metadata-box">
+          <span class="lbl">현재 기록된 패킷 수</span>
+          <span class="val">{packetLog.length}개</span>
+        </div>
+        <div class="metadata-box">
+          <span class="lbl">최근 검증 에러</span>
+          <span class="val {validationError || debugViewerValidationError ? 'error-text' : 'success-text'}">
+            {validationError || debugViewerValidationError || '에러 없음 (CLEAN)'}
+          </span>
+        </div>
+        <div class="metadata-box">
+          <span class="lbl">실패 패킷 인덱스</span>
+          <span class="val {failedPacketIdx !== null ? 'error-text' : ''}">
+            {failedPacketIdx !== null ? `${failedPacketIdx}번째 패킷` : 'N/A'}
+          </span>
+        </div>
+      </div>
+
+      <!-- 2. 상태 비교 매핑 (클라이언트 vs 서버 vs 로컬) -->
+      <div class="debug-state-compare">
+        <div class="compare-column">
+          <h3>클라이언트 현 상태 (committedPaths)</h3>
+          <div class="path-state-list">
+            {#each endpoints as ep}
+              {@const path = committedPaths[ep.colorId] || []}
+              <div class="path-item">
+                <span class="color-indicator" style="background-color: {ep.color};"></span>
+                <span class="path-color-name">색상 {ep.colorId}:</span>
+                <span class="path-coords">
+                  {#if path.length > 0}
+                    {path.join(' ➔ ')}
+                  {:else}
+                    (경로 없음)
+                  {/if}
+                </span>
+              </div>
+            {/each}
+          </div>
+        </div>
+
+        <div class="compare-column">
+          <h3>서버 복원 상태 (serverSimulatedPaths)</h3>
+          <div class="path-state-list">
+            {#if serverSimulatedPaths}
+              {#each endpoints as ep}
+                {@const path = serverSimulatedPaths[ep.colorId] || []}
+                <div class="path-item">
+                  <span class="color-indicator" style="background-color: {ep.color};"></span>
+                  <span class="path-color-name">색상 {ep.colorId}:</span>
+                  <span class="path-coords">
+                    {#if path.length > 0}
+                      {path.join(' ➔ ')}
+                    {:else}
+                      (경로 없음)
+                    {/if}
+                  </span>
+                </div>
+              {/each}
+            {:else}
+              <div class="no-data-msg">서버에 아직 완료 요청을 보내지 않았거나 에러 상태가 전달되지 않았습니다. (노란색 점선 미렌더링)</div>
+            {/if}
+          </div>
+        </div>
+
+        <div class="compare-column">
+          <h3>로컬 시뮬레이션 복원 상태 (localSimulatedPaths)</h3>
+          <div class="path-state-list">
+            {#if localSimulatedPaths}
+              {#each endpoints as ep}
+                {@const path = localSimulatedPaths[ep.colorId] || []}
+                <div class="path-item">
+                  <span class="color-indicator" style="background-color: {ep.color};"></span>
+                  <span class="path-color-name">색상 {ep.colorId}:</span>
+                  <span class="path-coords">
+                    {#if path.length > 0}
+                      {path.join(' ➔ ')}
+                    {:else}
+                      (경로 없음)
+                    {/if}
+                  </span>
+                </div>
+              {/each}
+            {:else}
+              <div class="no-data-msg">로컬 엔진 시뮬레이션을 실행하여 확인하십시오. (초록색 점선 미렌더링)</div>
+            {/if}
+          </div>
+        </div>
+      </div>
+
+      <!-- 3. 패킷 상세 디버거 (Packet Inspector) -->
+      <div class="packet-inspector">
+        <h3>패킷 히스토리 인스펙터 (Packet Log Inspector)</h3>
+        <div class="packet-list-container">
+          {#if packetLog.length === 0}
+            <div class="no-packets">드래그를 마쳐서 생성된 패킷 로그가 아직 없습니다.</div>
+          {:else}
+            <table class="packet-table">
+              <thead>
+                <tr>
+                  <th>인덱스</th>
+                  <th>세션 ID</th>
+                  <th>색상 ID</th>
+                  <th>시작 셀</th>
+                  <th>움직임 개수</th>
+                  <th>이동 방향 나열</th>
+                </tr>
+              </thead>
+              <tbody>
+                {#each packetLog as pkt, idx}
+                  <tr class:highlight-error={idx === failedPacketIdx}>
+                    <td>{idx}</td>
+                    <td>{pkt.dragSessionId}</td>
+                    <td>색상 {pkt.colorId}</td>
+                    <td>{pkt.startCell}</td>
+                    <td>{pkt.moves?.length || 0}개</td>
+                    <td>
+                      <span class="move-arrows">
+                        {pkt.moves?.map((m: any) => ['↑', '↓', '←', '→'][m.direction] || '').join(' ')}
+                      </span>
+                    </td>
+                  </tr>
+                {/each}
+              </tbody>
+            </table>
+          {/if}
+        </div>
+      </div>
+    </div>
+  </section>
 
   <!-- Win Modal Overlay -->
   {#if showClearModal}
@@ -852,6 +1639,56 @@
       </div>
     </div>
   {/if}
+
+  <!-- User Settings Modal Overlay -->
+  {#if showSettingsModal}
+    <div class="modal-overlay" onclick={() => showSettingsModal = false} role="none">
+      <div class="modal-content settings-modal-content" onclick={e => e.stopPropagation()} role="none">
+        <h2 class="modal-title" style="color: var(--primary); text-shadow: 0 0 15px rgba(99, 102, 241, 0.4);">사용자 설정</h2>
+        <div class="settings-form">
+          <div class="setting-item" style="text-align: left;">
+            <label for="setting-theme" style="margin-bottom: 0.3rem; display: block;">색상 테마</label>
+            <select id="setting-theme" bind:value={colorTheme} onchange={updateSettings} disabled={isReplaying || isSyncingSettings} style="width: 100%;">
+              <option value="vivid">비비드 (Vivid)</option>
+              <option value="neon">네온 (Neon)</option>
+              <option value="pastel">파스텔 (Pastel)</option>
+            </select>
+          </div>
+          <div class="setting-item" style="text-align: left; margin-top: 0.8rem;">
+            <label for="setting-line-width" style="margin-bottom: 0.3rem; display: block;">선 두께 비율: {lineWidth}</label>
+            <input 
+              id="setting-line-width" 
+              type="range" 
+              min="0.1" 
+              max="0.9" 
+              step="0.05" 
+              bind:value={lineWidth} 
+              onchange={updateSettings} 
+              disabled={isReplaying || isSyncingSettings}
+              style="width: 100%; cursor: pointer;"
+            />
+          </div>
+          <div class="setting-item" style="text-align: left; margin-top: 0.8rem;">
+            <label for="setting-cut-rule" style="margin-bottom: 0.3rem; display: block;">경로 자르기 규칙</label>
+            <select id="setting-cut-rule" bind:value={pathCutRule} onchange={updateSettings} disabled={isReplaying || isSyncingSettings} style="width: 100%;">
+              <option value="touch">터치 즉시 잘라내기 (Touch)</option>
+              <option value="none">잘라내지 않음 (None)</option>
+            </select>
+          </div>
+        </div>
+        <div class="modal-buttons" style="margin-top: 2rem;">
+          <button class="primary" onclick={() => showSettingsModal = false} disabled={isSyncingSettings} style="width: 100%;">닫기</button>
+        </div>
+      </div>
+    </div>
+  {/if}
+
+  {#if isSyncingSettings}
+    <div class="sync-spinner-overlay" role="none">
+      <div class="spinner"></div>
+      <p>설정 동기화 중...</p>
+    </div>
+  {/if}
 </main>
 
 <style>
@@ -860,6 +1697,39 @@
     --primary-glow: rgba(99, 102, 241, 0.4);
     --border: rgba(255, 255, 255, 0.08);
     --bg-card: rgba(17, 24, 39, 0.7);
+  }
+
+  .sync-spinner-overlay {
+    position: fixed;
+    top: 0;
+    left: 0;
+    width: 100vw;
+    height: 100vh;
+    background: rgba(0, 0, 0, 0.65);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    z-index: 10000;
+    color: white;
+    font-size: 1.2rem;
+    font-weight: 500;
+    backdrop-filter: blur(4px);
+  }
+
+  .spinner {
+    border: 4px solid rgba(255, 255, 255, 0.1);
+    width: 50px;
+    height: 50px;
+    border-radius: 50%;
+    border-left-color: var(--primary);
+    animation: spin 1s linear infinite;
+    margin-bottom: 1rem;
+  }
+
+  @keyframes spin {
+    0% { transform: rotate(0deg); }
+    100% { transform: rotate(360deg); }
   }
 
   .game-container {
@@ -1196,6 +2066,47 @@
     border-color: var(--primary);
   }
 
+  .settings-form {
+    display: flex;
+    flex-direction: column;
+    gap: 0.8rem;
+    padding-top: 0.2rem;
+  }
+
+  .setting-item {
+    display: flex;
+    flex-direction: column;
+    gap: 0.3rem;
+  }
+
+  .setting-item label {
+    font-size: 0.8rem;
+    color: #9ca3af;
+    font-weight: 500;
+  }
+
+  .setting-item select {
+    background: rgba(0, 0, 0, 0.3);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 0.6rem 0.8rem;
+    color: #f3f4f6;
+    font-family: inherit;
+    font-size: 0.85rem;
+    outline: none;
+    cursor: pointer;
+  }
+
+  .setting-item select:focus {
+    border-color: var(--primary);
+  }
+
+  .setting-item input[type="range"] {
+    width: 100%;
+    accent-color: var(--primary);
+    cursor: pointer;
+  }
+
   .presets-grid {
     display: grid;
     grid-template-columns: repeat(2, 1fr);
@@ -1324,9 +2235,285 @@
     gap: 1rem;
   }
 
-  .modal-buttons {
+  /* Integrity Debug Viewer Styles */
+  .debug-viewer-card {
+    margin-top: 1.5rem;
+    border: 1px solid rgba(234, 179, 8, 0.25);
+    background: rgba(13, 17, 23, 0.95);
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5), inset 0 0 15px rgba(234, 179, 8, 0.05);
+  }
+
+  .debug-viewer-header {
     display: flex;
-    justify-content: center;
+    justify-content: space-between;
+    align-items: center;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+    padding-bottom: 0.75rem;
+    margin-bottom: 1rem;
+  }
+
+  .debug-viewer-header .title-area {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+  }
+
+  .live-status-dot {
+    width: 8px;
+    height: 8px;
+    background-color: #33ff66;
+    border-radius: 50%;
+    box-shadow: 0 0 8px #33ff66;
+    animation: blink-dot 2s infinite ease-in-out;
+  }
+
+  @keyframes blink-dot {
+    0%, 100% { opacity: 0.4; }
+    50% { opacity: 1; }
+  }
+
+  .debug-viewer-header h2 {
+    font-size: 1.15rem;
+    font-weight: 700;
+    color: #e3e4e6;
+  }
+
+  .debug-viewer-header .actions-area {
+    display: flex;
+    gap: 0.5rem;
+  }
+
+  .debug-metadata-grid {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
     gap: 1rem;
+    margin-bottom: 1.25rem;
+  }
+
+  .metadata-box {
+    background: rgba(0, 0, 0, 0.3);
+    border: 1px solid rgba(255, 255, 255, 0.05);
+    border-radius: 12px;
+    padding: 0.75rem;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+  }
+
+  .metadata-box .lbl {
+    font-size: 0.7rem;
+    color: #9ca3af;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    margin-bottom: 0.2rem;
+  }
+
+  .metadata-box .val {
+    font-size: 0.95rem;
+    font-weight: 700;
+  }
+
+  .success-text {
+    color: #22c55e !important;
+  }
+
+  .error-text {
+    color: #ef4444 !important;
+  }
+
+  .debug-state-compare {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 1rem;
+    margin-bottom: 1.25rem;
+  }
+
+  @media (max-width: 900px) {
+    .debug-metadata-grid, .debug-state-compare {
+      grid-template-columns: 1fr;
+    }
+  }
+
+  .compare-column {
+    background: rgba(0, 0, 0, 0.2);
+    border: 1px solid rgba(255, 255, 255, 0.04);
+    border-radius: 16px;
+    padding: 1rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    min-height: 180px;
+  }
+
+  .compare-column h3 {
+    font-size: 0.85rem;
+    font-weight: 700;
+    color: #e5e7eb;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+    padding-bottom: 0.4rem;
+  }
+
+  .path-state-list {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    font-family: monospace;
+    font-size: 0.75rem;
+    max-height: 150px;
+    overflow-y: auto;
+  }
+
+  .path-item {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+    background: rgba(255, 255, 255, 0.02);
+    padding: 0.3rem 0.5rem;
+    border-radius: 6px;
+    border: 1px solid rgba(255, 255, 255, 0.02);
+  }
+
+  .color-indicator {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    display: inline-block;
+  }
+
+  .path-color-name {
+    color: #9ca3af;
+    font-weight: 600;
+  }
+
+  .path-coords {
+    color: #f3f4f6;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    flex-grow: 1;
+  }
+
+  .no-data-msg {
+    color: #6b7280;
+    font-size: 0.75rem;
+    margin: auto;
+    text-align: center;
+    line-height: 1.4;
+  }
+
+  .packet-inspector {
+    background: rgba(0, 0, 0, 0.2);
+    border: 1px solid rgba(255, 255, 255, 0.04);
+    border-radius: 16px;
+    padding: 1rem;
+  }
+
+  .packet-inspector h3 {
+    font-size: 0.85rem;
+    font-weight: 700;
+    color: #e5e7eb;
+    margin-bottom: 0.6rem;
+  }
+
+  .packet-list-container {
+    max-height: 200px;
+    overflow-y: auto;
+    border-radius: 10px;
+    border: 1px solid rgba(255, 255, 255, 0.05);
+  }
+
+  .packet-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 0.75rem;
+    font-family: monospace;
+    text-align: left;
+  }
+
+  .packet-table th, .packet-table td {
+    padding: 0.5rem 0.75rem;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+  }
+
+  .packet-table th {
+    background: rgba(0, 0, 0, 0.4);
+    color: #9ca3af;
+    font-weight: 600;
+  }
+
+  .packet-table tr:hover {
+    background: rgba(255, 255, 255, 0.02);
+  }
+
+  .packet-table tr.highlight-error {
+    background: rgba(239, 68, 68, 0.15) !important;
+    border-left: 3px solid #ef4444;
+  }
+
+  .no-packets {
+    color: #6b7280;
+    font-size: 0.75rem;
+    text-align: center;
+    padding: 2rem 0;
+  }
+
+  .path-badge {
+    background: rgba(99, 102, 241, 0.15);
+    border: 1px solid rgba(99, 102, 241, 0.3);
+    color: #c7d2fe;
+    padding: 0.1rem 0.3rem;
+    border-radius: 4px;
+  }
+
+  .empty-badge {
+    color: #6b7280;
+  }
+
+  .overlay-toggle-label {
+    display: flex;
+    align-items: center;
+    gap: 0.3rem;
+    font-size: 0.75rem;
+    color: #9ca3af;
+    cursor: pointer;
+    user-select: none;
+    margin-right: 0.5rem;
+  }
+
+  .overlay-toggle-label input {
+    cursor: pointer;
+    width: auto;
+    height: auto;
+    margin: 0;
+  }
+  .sync-overlay {
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    background: rgba(0, 0, 0, 0.6);
+    backdrop-filter: blur(4px);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    z-index: 10000;
+    color: white;
+    font-weight: bold;
+  }
+
+  .sync-overlay .spinner {
+    width: 40px;
+    height: 40px;
+    border: 4px solid rgba(255, 255, 255, 0.3);
+    border-top-color: #6366f1;
+    border-radius: 50%;
+    animation: spin 1s linear infinite;
+    margin-bottom: 1rem;
+  }
+
+  @keyframes spin {
+    to { transform: rotate(360deg); }
   }
 </style>

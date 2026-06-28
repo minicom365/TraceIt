@@ -1,16 +1,18 @@
-// [개발명세서 - 완료검증 및 이벤트 유효성 검사 정책] 서버사이드 리플레이 및 무결성 검증기
+// [개발명세서 - 완료검증 및 이벤트 유효성 검사 정책] 클라이언트 스냅샷(pathsState) 공유 및 롤백 혼용 방식을 배제하고 오직 moves 패킷 궤적 복원 시뮬레이션 및 pathCutRule 동기화로만 무결성을 검증함.
 // 전략: DB와 WASM 전체가 UnifiedBoard 2차원 [y, x] 구조를 사용하므로, 궤적 검증도 문자열 키("y,x") 방식의 2D 매핑으로 검증함.
+// DB 컬럼 바이너리화(Bytes) 대응을 위해 1D 디코더 유틸리티를 활용하여 데이터를 복원 후 검증을 수행합니다.
 
 import type { Level } from '@prisma/client';
+import { simulatePackets, type EngineLevel, type SimulationPacket } from '../shared/traceEngine';
+import { decode2DPoints, decodeEndpoints, decodeWarps } from '../shared/codec';
 
-interface Packet {
-  quotient: number;
-  startCell: [number, number]; // [y, x] 2차원 좌표
-  moves: Array<{ delta: number; direction: number }>;
-}
-
-export function validateReplay(levelDb: Level, packetsJson: string): { valid: boolean; reason?: string } {
-  let packets: Packet[];
+export function validateReplay(levelDb: Level, packetsJson: string, cutRule: string = 'touch'): { 
+  valid: boolean; 
+  reason?: string; 
+  failedPacketIndex?: number;
+  serverSimulatedPaths?: Record<number, number[]>;
+} {
+  let packets: SimulationPacket[];
   try {
     packets = JSON.parse(packetsJson);
   } catch (e) {
@@ -20,129 +22,127 @@ export function validateReplay(levelDb: Level, packetsJson: string): { valid: bo
   const width = levelDb.width;
   const height = levelDb.height;
 
-  const obstacles: [number, number][] = JSON.parse(levelDb.obstacles);
-  const bridges: [number, number][] = JSON.parse(levelDb.bridges);
-  const warps: Array<{ id: number; cell_a: [number, number]; cell_b: [number, number] }> = JSON.parse(levelDb.warps);
-  const endpoints: Array<{ color_id: number; start: [number, number]; end: [number, number] }> = JSON.parse(levelDb.endpoints);
+  // 바이너리(Bytes/Buffer) 데이터 디코딩
+  const obstacles = decode2DPoints(new Uint8Array(levelDb.obstacles), width).map(([y, x]) => y * width + x);
+  const bridges = decode2DPoints(new Uint8Array(levelDb.bridges), width).map(([y, x]) => y * width + x);
+  const rawWarps = decodeWarps(new Uint8Array(levelDb.warps), width);
+  const rawEndpoints = decodeEndpoints(new Uint8Array(levelDb.endpoints), width);
 
-  const obstacleKeys = new Set(obstacles.map(o => `${o[0]},${o[1]}`));
-  const bridgeKeys = new Set(bridges.map(b => `${b[0]},${b[1]}`));
+  const obstacleSet = new Set(obstacles);
+  const bridgeSet = new Set(bridges);
 
-  // 각 색상별 궤적 좌표 리스트
-  const paths: Record<number, Array<[number, number]>> = {};
-  endpoints.forEach(ep => {
+  const toIdx = (coord: [number, number]) => coord[0] * width + coord[1];
+
+  const elements: any[] = [];
+  if (obstacles.length > 0) {
+    elements.push({ type: 'obstacle', cells: obstacles });
+  }
+  if (bridges.length > 0) {
+    elements.push({ type: 'bridge', cells: bridges });
+  }
+  for (const w of rawWarps) {
+    elements.push({ type: 'warp', cells: [toIdx(w.cell_a), toIdx(w.cell_b)] });
+  }
+  for (const ep of rawEndpoints) {
+    elements.push({ type: 'endpoint', cells: [toIdx(ep.start), toIdx(ep.end)] });
+  }
+
+  const engineLevel: EngineLevel = {
+    width,
+    height,
+    elements
+  };
+
+  const decodedEndpoints = engineLevel.elements.filter(e => e.type === 'endpoint').map((e, idx) => ({
+    color_id: idx + 1,
+    start: e.cells[0],
+    end: e.cells[1]
+  }));
+
+  const paths: Record<number, number[]> = {};
+  decodedEndpoints.forEach(ep => {
     paths[ep.color_id] = [];
   });
 
-  const coordEqual = (a: [number, number], b: [number, number]) => a[0] === b[0] && a[1] === b[1];
-
-  // 패킷으로부터 경로 재구축
-  for (const packet of packets) {
-    const startCell = packet.startCell;
-    
-    // 이 시작점과 연관된 끝점 찾기
-    const ep = endpoints.find(e => coordEqual(e.start, startCell) || coordEqual(e.end, startCell));
-    if (!ep) {
-      return { valid: false, reason: `유효하지 않은 시작 좌표: [${startCell[0]}, ${startCell[1]}]` };
-    }
-    
-    const colorId = ep.color_id;
-    let path: Array<[number, number]> = [startCell];
-    let current = startCell;
-
-    for (const move of packet.moves) {
-      const nextCell = getNextCell(current, move.direction, width, height);
-      if (nextCell === null || obstacleKeys.has(`${nextCell[0]},${nextCell[1]}`)) {
-        return { valid: false, reason: `경로 이탈 또는 장애물 충돌: [${current[0]}, ${current[1]}] -> 방향 ${move.direction}` };
-      }
-
-      // 자체 중첩(되돌아가기) 감지 및 가지치기
-      const existingIdx = path.findIndex(c => coordEqual(c, nextCell));
-      if (existingIdx !== -1) {
-        path = path.slice(0, existingIdx + 1);
-      } else {
-        path.push(nextCell);
-        
-        // 워프 순간이동 감지
-        const warp = warps.find(w => coordEqual(w.cell_a, nextCell) || coordEqual(w.cell_b, nextCell));
-        if (warp) {
-          const dest = coordEqual(warp.cell_a, nextCell) ? warp.cell_b : warp.cell_a;
-          path.push(dest);
-          current = dest;
-          continue;
-        }
-      }
-      current = nextCell;
-    }
-
-    paths[colorId] = path;
+  const simulationResult = simulatePackets(engineLevel, packets, paths, cutRule);
+  if (!simulationResult.success) {
+    return {
+      valid: false,
+      reason: simulationResult.error,
+      failedPacketIndex: simulationResult.failedPacketIndex,
+      serverSimulatedPaths: paths
+    };
   }
+  Object.assign(paths, simulationResult.paths);
 
-  // 1. 모든 색상의 시작/끝 엔드포인트 연결성 검증
-  for (const ep of endpoints) {
+  for (const ep of decodedEndpoints) {
     const path = paths[ep.color_id];
     if (!path || path.length < 2) {
-      return { valid: false, reason: `색상 ${ep.color_id} 연결이 완료되지 않음` };
+      return { 
+        valid: false, 
+        reason: `색상 ${ep.color_id} 연결이 완료되지 않음`,
+        serverSimulatedPaths: JSON.parse(JSON.stringify(paths))
+      };
     }
+    const startIdx = ep.start;
+    const endIdx = ep.end;
     const hasConnected = (
-      (coordEqual(path[0], ep.start) && coordEqual(path[path.length - 1], ep.end)) ||
-      (coordEqual(path[0], ep.end) && coordEqual(path[path.length - 1], ep.start))
+      (path[0] === startIdx && path[path.length - 1] === endIdx) ||
+      (path[0] === endIdx && path[path.length - 1] === startIdx)
     );
     if (!hasConnected) {
-      return { valid: false, reason: `색상 ${ep.color_id} 엔드포인트 연결 무결성 실패` };
+      return { 
+        valid: false, 
+        reason: `색상 ${ep.color_id} 엔드포인트 연결 무결성 실패`,
+        serverSimulatedPaths: JSON.parse(JSON.stringify(paths))
+      };
     }
   }
 
-  // 2. 셀 점유 상태 검증 (미점유 빈칸 방지, 다리 제외 겹침 불가)
-  const cellCounts: Record<string, number> = {};
+  const cellCounts: Record<number, number> = {};
   for (const path of Object.values(paths)) {
     path.forEach(cell => {
-      const key = `${cell[0]},${cell[1]}`;
-      cellCounts[key] = (cellCounts[key] || 0) + 1;
+      cellCounts[cell] = (cellCounts[cell] || 0) + 1;
     });
   }
 
-  // 모든 타일 검증 루프
-  for (let r = 0; r < height; r++) {
-    for (let c = 0; c < width; c++) {
-      const key = `${r},${c}`;
-      if (obstacleKeys.has(key)) {
-        if ((cellCounts[key] || 0) > 0) {
-          return { valid: false, reason: `장애물 셀([${r}, ${c}]) 침범 검출` };
+  const totalCells = width * height;
+  for (let cell = 0; cell < totalCells; cell++) {
+    if (obstacleSet.has(cell)) {
+      if ((cellCounts[cell] || 0) > 0) {
+        return { 
+          valid: false, 
+          reason: `장애물 셀(${cell}) 침범 검출`,
+          serverSimulatedPaths: JSON.parse(JSON.stringify(paths))
+        };
+      }
+    } else {
+      if ((cellCounts[cell] || 0) === 0) {
+        return { 
+          valid: false, 
+          reason: `미점유 빈칸 발생: 셀(${cell})`,
+          serverSimulatedPaths: JSON.parse(JSON.stringify(paths))
+        };
+      }
+      if (bridgeSet.has(cell)) {
+        if (cellCounts[cell] > 2) {
+          return { 
+            valid: false, 
+            reason: `교차로 셀(${cell}) 허용치 초과`,
+            serverSimulatedPaths: JSON.parse(JSON.stringify(paths))
+          };
         }
       } else {
-        if ((cellCounts[key] || 0) === 0) {
-          return { valid: false, reason: `미점유 빈칸 발생: 셀([${r}, ${c}])` };
-        }
-        if (bridgeKeys.has(key)) {
-          if (cellCounts[key] > 2) {
-            return { valid: false, reason: `교차로 셀([${r}, ${c}]) 허용치 초과` };
-          }
-        } else {
-          if (cellCounts[key] > 1) {
-            return { valid: false, reason: `셀 겹침 검출: 셀([${r}, ${c}])` };
-          }
+        if (cellCounts[cell] > 1) {
+          return { 
+            valid: false, 
+            reason: `셀 겹침 검출: 셀(${cell})`,
+            serverSimulatedPaths: JSON.parse(JSON.stringify(paths))
+          };
         }
       }
     }
   }
 
-  return { valid: true };
+  return { valid: true, serverSimulatedPaths: JSON.parse(JSON.stringify(paths)) };
 }
-
-function getNextCell(pos: [number, number], dir: number, width: number, height: number): [number, number] | null {
-  const [r, c] = pos;
-  let targetR = r;
-  let targetC = c;
-  
-  if (dir === 0) targetR--;
-  else if (dir === 1) targetR++;
-  else if (dir === 2) targetC--;
-  else if (dir === 3) targetC++;
-
-  if (targetR >= 0 && targetR < height && targetC >= 0 && targetC < width) {
-    return [targetR, targetC];
-  }
-  return null;
-}
-

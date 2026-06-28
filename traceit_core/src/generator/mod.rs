@@ -1058,9 +1058,20 @@ pub fn generate_flow_free_puzzle(size: usize, min_k: usize, max_k: usize, seed: 
             for &pt in p {
                 grid[pt.0][pt.1] = clr.clone();
             }
+
+            // 수식 기반 동적 네온 컬러 생성기 호출
+            let clr_info = crate::utils::color::get_procedural_color(
+                idx,
+                None,
+                None,
+                "hsl",
+                "neon",
+                "wrap",
+            );
+
             board_endpoints.push(UnifiedEndpoint {
                 color_id: idx + 1,
-                color: clr,
+                color: clr_info.hex,
                 start: p[0],
                 end: p[p.len() - 1],
             });

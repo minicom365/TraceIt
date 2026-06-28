@@ -105,39 +105,68 @@ impl FlowFreeSATSolver {
     fn _solve_sat(&self, banned_loops: &[Vec<(usize, usize, String)>]) -> Result<Option<Vec<Vec<String>>>, String> {
         let mut solver = Solver::new();
         let k_num = self.colors.len();
-        let total_vars = self.r * self.c * k_num;
         
-        // solver에 필요한 변수 개수 미리 확보
+        let color_vars_count = self.r * self.c * k_num;
+        let edge_h_count = self.r * (self.c - 1) * k_num;
+        let edge_v_count = (self.r - 1) * self.c * k_num;
+        let total_vars = color_vars_count + edge_h_count + edge_v_count;
+        
         let mut vars = Vec::new();
         for _ in 0..total_vars {
             vars.push(solver.new_var());
         }
 
-        // 변수 인덱스 맵핑 헬퍼 (0-based)
-        let get_lit = |i: usize, j: usize, k: usize, positive: bool| -> Lit {
-            let idx = (i - 1) * self.c * k_num + (j - 1) * k_num + (k - 1);
+        let get_color_lit = |r: usize, c: usize, k: usize, positive: bool| -> Lit {
+            let idx = r * self.c * k_num + c * k_num + k;
             Lit::from_var(vars[idx], positive)
         };
 
+        let get_edge_h_lit = |r: usize, c: usize, k: usize, positive: bool| -> Lit {
+            let idx = color_vars_count + r * (self.c - 1) * k_num + c * k_num + k;
+            Lit::from_var(vars[idx], positive)
+        };
+
+        let get_edge_v_lit = |r: usize, c: usize, k: usize, positive: bool| -> Lit {
+            let idx = color_vars_count + edge_h_count + r * self.c * k_num + c * k_num + k;
+            Lit::from_var(vars[idx], positive)
+        };
+
+        let get_incident_edges = |r: usize, c: usize, k: usize| -> Vec<Lit> {
+            let mut edges = Vec::new();
+            if c > 0 {
+                edges.push(get_edge_h_lit(r, c - 1, k, true));
+            }
+            if c < self.c - 1 {
+                edges.push(get_edge_h_lit(r, c, k, true));
+            }
+            if r > 0 {
+                edges.push(get_edge_v_lit(r - 1, c, k, true));
+            }
+            if r < self.r - 1 {
+                edges.push(get_edge_v_lit(r, c, k, true));
+            }
+            edges
+        };
+
         // 1. 셀 당 최소 하나의 색상 할당 (At-Least-One)
-        for i in 1..=self.r {
-            for j in 1..=self.c {
+        for r in 0..self.r {
+            for c in 0..self.c {
                 let mut clause = Vec::new();
-                for k in 1..=k_num {
-                    clause.push(get_lit(i, j, k, true));
+                for k in 0..k_num {
+                    clause.push(get_color_lit(r, c, k, true));
                 }
                 solver.add_clause(&clause);
             }
         }
 
         // 2. 셀 당 최대 하나의 색상 할당 (At-Most-One)
-        for i in 1..=self.r {
-            for j in 1..=self.c {
-                for k1 in 1..=k_num {
-                    for k2 in (k1 + 1)..=k_num {
+        for r in 0..self.r {
+            for c in 0..self.c {
+                for k1 in 0..k_num {
+                    for k2 in (k1 + 1)..k_num {
                         solver.add_clause(&[
-                            get_lit(i, j, k1, false),
-                            get_lit(i, j, k2, false),
+                            get_color_lit(r, c, k1, false),
+                            get_color_lit(r, c, k2, false),
                         ]);
                     }
                 }
@@ -145,75 +174,84 @@ impl FlowFreeSATSolver {
         }
 
         // 3. 고정 끝점(Endpoints) 제약식
-        for (k_idx, color_key) in self.colors.iter().enumerate() {
+        for (k, color_key) in self.colors.iter().enumerate() {
             if let Some(pts) = self.endpoints.get(color_key) {
                 for &(pr, pc) in pts {
-                    solver.add_clause(&[get_lit(pr + 1, pc + 1, k_idx + 1, true)]);
+                    solver.add_clause(&[get_color_lit(pr, pc, k, true)]);
                 }
             }
         }
 
-        // 4. 인접성(Flow Continuity) 제약식
-        for i in 1..=self.r {
-            for j in 1..=self.c {
-                let mut neighbors = Vec::new();
-                for &(di, dj) in &[(-1, 0), (1, 0), (0, -1), (0, 1)] {
-                    let ni = (i as i32) + di;
-                    let nj = (j as i32) + dj;
-                    if ni >= 1 && ni <= (self.r as i32) && nj >= 1 && nj <= (self.c as i32) {
-                        neighbors.push((ni as usize, nj as usize));
-                    }
+        // 4. Edge-Color 일치성 제약식
+        for r in 0..self.r {
+            for c in 0..(self.c - 1) {
+                for k in 0..k_num {
+                    let edge_lit_neg = get_edge_h_lit(r, c, k, false);
+                    solver.add_clause(&[edge_lit_neg, get_color_lit(r, c, k, true)]);
+                    solver.add_clause(&[edge_lit_neg, get_color_lit(r, c + 1, k, true)]);
                 }
+            }
+        }
+        for r in 0..(self.r - 1) {
+            for c in 0..self.c {
+                for k in 0..k_num {
+                    let edge_lit_neg = get_edge_v_lit(r, c, k, false);
+                    solver.add_clause(&[edge_lit_neg, get_color_lit(r, c, k, true)]);
+                    solver.add_clause(&[edge_lit_neg, get_color_lit(r + 1, c, k, true)]);
+                }
+            }
+        }
 
-                for (k_idx, color_key) in self.colors.iter().enumerate() {
-                    let curr_var_lit_neg = get_lit(i, j, k_idx + 1, false);
-                    let nbr_lits: Vec<Lit> = neighbors.iter()
-                        .map(|&(ni, nj)| get_lit(ni, nj, k_idx + 1, true))
-                        .collect();
+        // 5. 인접성(Flow Continuity) 제약식
+        for r in 0..self.r {
+            for c in 0..self.c {
+                for k in 0..k_num {
+                    let nbr_lits = get_incident_edges(r, c, k);
+                    let n_len = nbr_lits.len();
                     
                     let mut is_ep = false;
+                    let color_key = &self.colors[k];
                     if let Some(pts) = self.endpoints.get(color_key) {
                         for &(pr, pc) in pts {
-                            if pr + 1 == i && pc + 1 == j {
+                            if pr == r && pc == c {
                                 is_ep = true;
                                 break;
                             }
                         }
                     }
 
+                    let curr_color_lit_neg = get_color_lit(r, c, k, false);
+
                     if is_ep {
-                        // 끝점 조건: 이웃 중 정확히 1개만 활성화
-                        // 최소 1개
-                        let mut clause = vec![curr_var_lit_neg];
+                        // 끝점 조건: 이웃 에지 중 정확히 1개만 활성화
+                        let mut clause = vec![curr_color_lit_neg];
                         for &nl in &nbr_lits {
                             clause.push(nl);
                         }
                         solver.add_clause(&clause);
 
-                        // 최대 1개
-                        for idx1 in 0..nbr_lits.len() {
-                            for idx2 in (idx1 + 1)..nbr_lits.len() {
+                        for idx1 in 0..n_len {
+                            for idx2 in (idx1 + 1)..n_len {
                                 solver.add_clause(&[
-                                    curr_var_lit_neg,
+                                    curr_color_lit_neg,
                                     nbr_lits[idx1].not(),
                                     nbr_lits[idx2].not(),
                                 ]);
                             }
                         }
                     } else {
-                        // 일반 셀 조건: 이웃 중 정확히 2개만 활성화
-                        let n_len = nbr_lits.len();
+                        // 일반 셀 조건: 활성화 시 이웃 에지 중 정확히 2개만 활성화
                         if n_len < 2 {
-                            solver.add_clause(&[curr_var_lit_neg]);
+                            solver.add_clause(&[curr_color_lit_neg]);
                             continue;
                         }
 
-                        // 최대 2개: 임의의 3개 이웃이 동시 활성화 불가
+                        // 최대 2개
                         for idx1 in 0..n_len {
                             for idx2 in (idx1 + 1)..n_len {
                                 for idx3 in (idx2 + 1)..n_len {
                                     solver.add_clause(&[
-                                        curr_var_lit_neg,
+                                        curr_color_lit_neg,
                                         nbr_lits[idx1].not(),
                                         nbr_lits[idx2].not(),
                                         nbr_lits[idx3].not(),
@@ -222,45 +260,31 @@ impl FlowFreeSATSolver {
                             }
                         }
 
-                        // 최소 2개: 임의의 (n-1)개 이하 비활성화 차단
+                        // 최소 2개
                         if n_len == 4 {
-                            for idx1 in 0..4 {
-                                for idx2 in (idx1 + 1)..4 {
-                                    for idx3 in (idx2 + 1)..4 {
-                                        solver.add_clause(&[
-                                            curr_var_lit_neg,
-                                            nbr_lits[idx1],
-                                            nbr_lits[idx2],
-                                            nbr_lits[idx3],
-                                        ]);
-                                    }
-                                }
-                            }
+                            solver.add_clause(&[curr_color_lit_neg, nbr_lits[0], nbr_lits[1], nbr_lits[2]]);
+                            solver.add_clause(&[curr_color_lit_neg, nbr_lits[0], nbr_lits[1], nbr_lits[3]]);
+                            solver.add_clause(&[curr_color_lit_neg, nbr_lits[0], nbr_lits[2], nbr_lits[3]]);
+                            solver.add_clause(&[curr_color_lit_neg, nbr_lits[1], nbr_lits[2], nbr_lits[3]]);
                         } else if n_len == 3 {
-                            for idx1 in 0..3 {
-                                for idx2 in (idx1 + 1)..3 {
-                                    solver.add_clause(&[
-                                        curr_var_lit_neg,
-                                        nbr_lits[idx1],
-                                        nbr_lits[idx2],
-                                    ]);
-                                }
-                            }
+                            solver.add_clause(&[curr_color_lit_neg, nbr_lits[0], nbr_lits[1]]);
+                            solver.add_clause(&[curr_color_lit_neg, nbr_lits[0], nbr_lits[2]]);
+                            solver.add_clause(&[curr_color_lit_neg, nbr_lits[1], nbr_lits[2]]);
                         } else if n_len == 2 {
-                            solver.add_clause(&[curr_var_lit_neg, nbr_lits[0]]);
-                            solver.add_clause(&[curr_var_lit_neg, nbr_lits[1]]);
+                            solver.add_clause(&[curr_color_lit_neg, nbr_lits[0]]);
+                            solver.add_clause(&[curr_color_lit_neg, nbr_lits[1]]);
                         }
                     }
                 }
             }
         }
 
-        // 5. 동환 차단 Lazy Clause 반영
+        // 6. 동환 차단 Lazy Clause 반영
         for subloop in banned_loops {
             let mut clause = Vec::new();
             for &(r_node, c_node, ref clr_key) in subloop {
                 if let Some(k_val) = self.colors.iter().position(|x| x == clr_key) {
-                    clause.push(get_lit(r_node + 1, c_node + 1, k_val + 1, false));
+                    clause.push(get_color_lit(r_node, c_node, k_val, false));
                 }
             }
             solver.add_clause(&clause);
@@ -273,15 +297,15 @@ impl FlowFreeSATSolver {
         }
 
         let model = solver.model().ok_or_else(|| "Varisat model extraction failure: model is None".to_string())?;
-        let model_set: HashSet<Lit> = model.into_iter().collect();
+        let model_set: std::collections::HashSet<Lit> = model.into_iter().collect();
 
         let mut grid_out = vec![vec!["BG".to_string(); self.c]; self.r];
-        for i in 1..=self.r {
-            for j in 1..=self.c {
-                for k in 1..=k_num {
-                    let lit_positive = get_lit(i, j, k, true);
+        for r in 0..self.r {
+            for c in 0..self.c {
+                for k in 0..k_num {
+                    let lit_positive = get_color_lit(r, c, k, true);
                     if model_set.contains(&lit_positive) {
-                        grid_out[i - 1][j - 1] = self.colors[k - 1].clone();
+                        grid_out[r][c] = self.colors[k].clone();
                         break;
                     }
                 }
@@ -376,5 +400,24 @@ impl FlowFreeSATSolver {
         }
 
         loops
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_multi_solution_puzzle() {
+        let mut endpoints = HashMap::new();
+        endpoints.insert("1".to_string(), vec![(0, 2), (1, 4)]); // 2, 9
+        endpoints.insert("2".to_string(), vec![(3, 3), (4, 1)]); // 18, 21
+        endpoints.insert("3".to_string(), vec![(4, 0), (2, 0)]); // 20, 10
+        endpoints.insert("4".to_string(), vec![(1, 0), (0, 1)]); // 5, 1
+        endpoints.insert("5".to_string(), vec![(2, 4), (2, 2)]); // 14, 12
+
+        let solver = FlowFreeSATSolver::new(5, 5, endpoints);
+        let res = solver.solve().unwrap();
+        assert!(res.0.is_none(), "Should detect multiple solutions (not unique)");
     }
 }
