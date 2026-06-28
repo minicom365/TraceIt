@@ -132,6 +132,12 @@
   let gridEl = $state<HTMLDivElement | null>(null);
 
   onMount(() => {
+    const urlParams = new URLSearchParams(window.location.search);
+    const urlSeed = urlParams.get('seed');
+    if (urlSeed) {
+      currentSeed = urlSeed;
+    }
+
     async function loadSettingsAndLevel() {
       try {
         const res = await fetch('/api/settings');
@@ -175,6 +181,15 @@
     showClearModal = false;
     currentSeed = seed;
     seedInput = seed;
+
+    // URL 동기화
+    if (typeof window !== 'undefined') {
+      const url = new URL(window.location.href);
+      if (url.searchParams.get('seed') !== seed) {
+        url.searchParams.set('seed', seed);
+        window.history.pushState({}, '', url.toString());
+      }
+    }
 
     try {
       const res = await fetch(`/api/level?seed=${encodeURIComponent(seed)}&width=${boardSize}&height=${boardSize}`);
