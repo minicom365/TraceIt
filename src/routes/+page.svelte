@@ -17,23 +17,11 @@
 
   // --- 사용자 설정 테이블 (동적 연관 변수) ---
   // 경로 폭과 삽입(진입) 임계값들은 서로 강한 기하학적 연관관계를 가집니다.
-  const TraceConfig = $state({
-    pathWidthRatio: 0.3, // 기본 렌더링 선 폭 (셀 크기 대비)
-    
-    get normalInsertionThreshold() {
-      // 빈 공간 진입 시 정식 셀로 승격되는 진행도 (선 폭이 넓을수록 빨리 승격)
-      // 기준 0.3 폭일 때 약 0.745 : 1.0 - (0.3 * 0.85) = 0.745
-      return 1.0 - (this.pathWidthRatio * 0.85);
-    },
-    
-    get collisionInsertionThreshold() {
-      // 타 경로와 충돌(절단) 시 진입 임계값
-      // 애니메이션 꼬리가 상대 궤적 외곽선에 닿는 기하학적 최소 거리
-      // = (중심에서 경계까지 0.5) - (상대 선 폭의 절반) 
-      // 기준 0.3 폭일 때 : 0.5 - 0.15 = 0.35
-      return 0.5 - (this.pathWidthRatio / 2);
-    }
-  });
+  // --- 사용자 설정 테이블 (동적 연관 변수) ---
+  // 경로 폭과 삽입(진입) 임계값들은 Svelte 5 $derived 룬을 사용하여 선폭(lineWidth) 변경에 실시간으로 온전히 반응합니다.
+  let normalInsertionThreshold = $derived(1.0 - (lineWidth * 0.85));
+  // 빈칸이 아닐 경우(충돌 상황)에는 경계선(0.5)을 확실히 넘어 선폭에 비례해 조금 더(lineWidth * 0.2) 진입해야만 BFS 보간이 작동하도록 보정합니다.
+  let collisionInsertionThreshold = $derived(0.5 + (lineWidth * 0.2));
 
   // Svelte 5 States
   let currentSeed = $state(Math.random().toString(36).substring(2, 10));
@@ -111,7 +99,6 @@
           lastPlaySizeHeight: boardSize
         })
       });
-      TraceConfig.pathWidthRatio = lineWidth;
       if (level && currentSeed) {
         const res = await fetch(`/api/level?seed=${encodeURIComponent(currentSeed)}&width=${boardSize}&height=${boardSize}`);
         if (res.ok) {
@@ -147,7 +134,6 @@
           colorTheme = settings.colorTheme;
           pathCutRule = settings.pathCutRule;
           boardSize = settings.lastPlaySizeWidth;
-          TraceConfig.pathWidthRatio = lineWidth;
         }
       } catch (e) {
         console.error('설정 로드 실패:', e);
@@ -437,36 +423,45 @@
         return;
       }
 
-      // 일반적인 직선/계단형 전진 시, 마우스 도달진행도가 70% 이상인 경우에만 정식 셀 삽입 허용
+      // 일반적인 직선/계단형 전진 시, 마우스 도달진행도가 설정값(임계값) 이상인 경우에만 정식 셀 삽입 허용
       const lp = getCellCenter(lastCell);
-      const tp = getCellCenter(idx);
-      if (lp && tp && canvasEl && gridEl) {
+      if (lp && canvasEl && gridEl) {
         const gridRect = gridEl.getBoundingClientRect();
         const cellW = gridRect.width / level.width;
         const cellH = gridRect.height / level.height;
         const lastX = lp.x - gridRect.left;
         const lastY = lp.y - gridRect.top;
         
-        let pct = 0;
-        if (Math.abs(tp.x - lp.x) > 2) {
-          pct = Math.abs(mouseX - lastX) / cellW;
-        } else if (Math.abs(tp.y - lp.y) > 2) {
-          pct = Math.abs(mouseY - lastY) / cellH;
-        }
-        
-        // 1칸 인접 진입 시 마우스가 70% 미만 차올랐다면 정식 셀로 갱신하지 않고 LERP 렌더링만 수행하되,
-        // 진입하려는 셀이 다른 색상의 경로를 절단해야 하는 충돌 위치라면 최소 30%만 진입해도 즉시 승격하여 충돌 컷을 유도함
-        const isTargetOccupied = Object.entries(committedPaths).some(([cIdStr, p]) => {
-          return parseInt(cIdStr) !== activeColorId && p.includes(idx);
-        });
-        const threshold = isTargetOccupied ? TraceConfig.collisionInsertionThreshold : TraceConfig.normalInsertionThreshold;
+        // 대각선/고속 드래그에 대응하여 첫 번째 진입 시도 셀(firstStepCell) 기준으로 진행도 판정
+        const intermediateCells = interpolatePath(lastCell, idx, level.width);
+        if (intermediateCells.length === 0) return;
 
-        const dist = Math.abs(Math.floor(lastCell / level.width) - Math.floor(idx / level.width)) + 
-                     Math.abs((lastCell % level.width) - (idx % level.width));
-        const isBacktrack = draftPath.includes(idx);
-        if (!isBacktrack && dist === 1 && pct < threshold) {
-          drawPaths(); // 꼬리 애니메이션 실시간 렌더링
-          return;
+        const firstStepCell = intermediateCells[0];
+        const isBacktrack = draftPath.includes(firstStepCell);
+
+        if (!isBacktrack) {
+          const firstTp = getCellCenter(firstStepCell);
+          if (firstTp) {
+            const firstTargetX = firstTp.x - gridRect.left;
+            const firstTargetY = firstTp.y - gridRect.top;
+            
+            let firstPct = 0;
+            if (Math.abs(firstTargetX - lastX) > 2) {
+              firstPct = Math.abs(mouseX - lastX) / cellW;
+            } else if (Math.abs(firstTargetY - lastY) > 2) {
+              firstPct = Math.abs(mouseY - lastY) / cellH;
+            }
+
+            const isTargetOccupied = Object.entries(committedPaths).some(([cIdStr, p]) => {
+              return parseInt(cIdStr) !== activeColorId && p.includes(firstStepCell);
+            });
+            const threshold = isTargetOccupied ? collisionInsertionThreshold : normalInsertionThreshold;
+
+            if (firstPct < threshold) {
+              drawPaths(); // 꼬리 애니메이션 실시간 렌더링
+              return;
+            }
+          }
         }
       }
 
@@ -798,7 +793,7 @@
       if (!ep) continue;
 
       ctx.strokeStyle = ep.color;
-      ctx.lineWidth = cellW * TraceConfig.pathWidthRatio;
+      ctx.lineWidth = cellW * lineWidth;
       ctx.lineCap = 'round';
       ctx.lineJoin = 'round';
       ctx.shadowColor = ep.color;
@@ -1293,7 +1288,7 @@
 
   $effect(() => {
     // 사용자 선폭 변경 시 엔진 선폭 실시간 연동 및 재렌더링
-    TraceConfig.pathWidthRatio = lineWidth;
+    const _w = lineWidth;
     drawPaths();
   });
 
