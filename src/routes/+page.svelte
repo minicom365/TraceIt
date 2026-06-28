@@ -296,9 +296,11 @@
     });
   }
 
-  async function loadLevelBySeed(seed: string) {
+  async function loadLevelBySeed(seed: string, width?: number, height?: number) {
     try {
-      const res = await fetch(`/api/level?seed=${encodeURIComponent(seed)}&width=${boardSize}&height=${boardSize}`);
+      const w = width || boardSize;
+      const h = height || boardSize;
+      const res = await fetch(`/api/level?seed=${encodeURIComponent(seed)}&width=${w}&height=${h}`);
       if (!res.ok) {
         addLog('레벨 정보 조회 실패', 'system');
         return;
@@ -312,60 +314,23 @@
 
   async function loadNewPuzzleByDifficulty() {
     isSyncingSettings = true;
-    addLog(`[새 게임 생성] 난이도: ${selectedDifficulty}, 크기: ${minSize}~${maxSize}`, 'system');
+    addLog(`[새 게임 생성 요청] 난이도: ${selectedDifficulty}, 크기: ${minSize}~${maxSize}`, 'system');
 
-    let attempts = 0;
-    const maxAttempts = 30;
-    let bestLevel: any = null;
-    let bestDiffError = Infinity;
-
-    let minNcdi = 0;
-    let maxNcdi = 100;
-    if (selectedDifficulty === 'Very Easy') { minNcdi = 0; maxNcdi = 15; }
-    else if (selectedDifficulty === 'Easy') { minNcdi = 16; maxNcdi = 30; }
-    else if (selectedDifficulty === 'Medium') { minNcdi = 31; maxNcdi = 45; }
-    else if (selectedDifficulty === 'Hard') { minNcdi = 46; maxNcdi = 60; }
-    else if (selectedDifficulty === 'Very Hard') { minNcdi = 61; maxNcdi = 120; }
-
-    while (attempts < maxAttempts) {
-      attempts++;
-      const size = Math.floor(Math.random() * (maxSize - minSize + 1)) + minSize;
-      const randSeed = Math.random().toString(36).substring(2, 10);
-      
-      try {
-        const res = await fetch(`/api/level?seed=${encodeURIComponent(randSeed)}&width=${size}&height=${size}`);
-        if (res.ok) {
-          const data = await res.json();
-          const ncdi = data.ncdi;
-          
-          if (ncdi >= minNcdi && ncdi <= maxNcdi) {
-            addLog(`[생성 성공] ${attempts}회 시도만에 매칭되는 퍼즐 발견 (NCDI: ${ncdi})`, 'success');
-            applyLevelData(data);
-            isSyncingSettings = false;
-            return;
-          }
-          
-          let error = 0;
-          if (ncdi < minNcdi) error = minNcdi - ncdi;
-          else if (ncdi > maxNcdi) error = ncdi - maxNcdi;
-          
-          if (error < bestDiffError) {
-            bestDiffError = error;
-            bestLevel = data;
-          }
-        }
-      } catch (e) {
-        console.error('필터링 중 생성 오류:', e);
+    try {
+      const res = await fetch(`/api/level?difficulty=${encodeURIComponent(selectedDifficulty)}&minSize=${minSize}&maxSize=${maxSize}`);
+      if (!res.ok) {
+        addLog('새로운 퍼즐 생성에 실패했습니다.', 'system');
+        isSyncingSettings = false;
+        return;
       }
+      const data = await res.json();
+      addLog(`[생성 완료] 서버 측 필터링 퍼즐 획득 (난이도: ${data.difficulty}, NCDI: ${data.ncdi})`, 'success');
+      applyLevelData(data);
+    } catch (e: any) {
+      addLog(`서버 생성 요청 오류: ${e.message}`, 'system');
+    } finally {
+      isSyncingSettings = false;
     }
-
-    if (bestLevel) {
-      addLog(`[생성 경고] ${maxAttempts}회 시도 내 정확한 조건의 맵이 없어 가장 가까운 퍼즐 적용 (NCDI: ${bestLevel.ncdi})`, 'system');
-      applyLevelData(bestLevel);
-    } else {
-      addLog('새로운 퍼즐 생성에 실패했습니다.', 'system');
-    }
-    isSyncingSettings = false;
   }
 
   function resizeCanvas() {
@@ -1762,7 +1727,7 @@
                     {/if}
                   </div>
                 </div>
-                <button onclick={() => loadLevelBySeed(item.seed)} class="small secondary" style="padding: 0.25rem 0.5rem; font-size: 0.75rem;" disabled={isReplaying}>
+                <button onclick={() => loadLevelBySeed(item.seed, item.width, item.height)} class="small secondary" style="padding: 0.25rem 0.5rem; font-size: 0.75rem;" disabled={isReplaying}>
                   다시 풀기
                 </button>
               </div>
