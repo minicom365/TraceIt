@@ -45,7 +45,6 @@ pub fn wasm_solve_puzzle(json_board: String) -> Result<String, JsValue> {
             endpoints: board.endpoints.clone(),
             grid: solved_grid,
             ncdi: board.ncdi,
-            difficulty: board.difficulty.clone(),
             min_moves: board.min_moves,
             min_k: board.min_k,
             max_k: board.max_k,

@@ -4,6 +4,7 @@
 
 import { exec } from 'child_process';
 import path from 'path';
+import { calculateDifficultyFromNcdi } from './adapter';
 
 export interface GeneratedLevel {
   seed: string;
@@ -56,7 +57,8 @@ export async function generateLevel(
         const board = JSON.parse(stdout);
         resolve({
           ...board,
-          seed: seedStr
+          seed: seedStr,
+          difficulty: calculateDifficultyFromNcdi(board.ncdi)
         });
       } catch (e: any) {
         reject(new Error(`JSON 파싱 실패: ${e.message}\n출력 데이터: ${stdout}`));

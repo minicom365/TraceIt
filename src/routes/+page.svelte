@@ -65,9 +65,14 @@
   let draftPaths = $state<Record<number, number[]>>({});
   let draftPath = $state<number[]>([]);
   let originalCommittedPaths = $state<Record<number, number[]>>({});
-  let undoHistory = $state<Record<number, number[]>[]>([]);
+  let undoHistory = $state<Array<{
+    paths: Record<number, number[]>;
+    moveCount: number;
+    lastMovedColorId: number | null;
+  }>>([]);
   
   let moveCount = $state(0);
+  let lastMovedColorId = $state<number | null>(null);
   let gameTimer = $state(0);
   let currentDragSessionId = 0;
   let isReplaying = $state(false);
@@ -193,6 +198,7 @@
       draftPath = [];
       undoHistory = [];
       moveCount = 0;
+      lastMovedColorId = null;
       gameTimer = 0;
       packetLog = [];
       serverSimulatedPaths = null;
@@ -588,7 +594,10 @@
         // We allow committing incomplete paths as long as it has elements
         if (draftPath.length >= 1) {
           committedPaths = JSON.parse(JSON.stringify(draftPaths));
-          moveCount++;
+          if (activeColorId !== lastMovedColorId) {
+            moveCount++;
+            lastMovedColorId = activeColorId;
+          }
           
           const hasConnected = (
             (draftPath[0] === ep.start && draftPath[draftPath.length - 1] === ep.end) ||
@@ -715,16 +724,25 @@
   }
 
   function pushToUndoStack() {
-    undoHistory = [...undoHistory, JSON.parse(JSON.stringify(committedPaths))];
+    undoHistory = [
+      ...undoHistory,
+      {
+        paths: JSON.parse(JSON.stringify(committedPaths)),
+        moveCount,
+        lastMovedColorId
+      }
+    ];
     if (undoHistory.length > 50) undoHistory.shift();
   }
 
   function undoAction() {
     if (isSyncingSettings || isReplaying) return;
     if (undoHistory.length > 0) {
-      committedPaths = undoHistory.pop()!;
+      const prev = undoHistory.pop()!;
+      committedPaths = prev.paths;
       draftPaths = JSON.parse(JSON.stringify(committedPaths));
-      moveCount++;
+      moveCount = prev.moveCount;
+      lastMovedColorId = prev.lastMovedColorId;
       if (packetLog.length > 0) {
         const lastSessionId = packetLog[packetLog.length - 1].dragSessionId;
         packetLog = packetLog.filter(p => p.dragSessionId !== lastSessionId);
@@ -1326,24 +1344,6 @@
       <h1>TraceIt</h1>
       <span class="badge">Svelte 5 + Prisma 7</span>
     </div>
-    
-    <div class="header-actions">
-      <button onclick={() => showSettingsModal = true} class="secondary" title="사용자 설정">
-        <svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
-          <path stroke-linecap="round" stroke-linejoin="round" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z"/>
-          <path stroke-linecap="round" stroke-linejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/>
-        </svg>
-        설정
-      </button>
-      <button onclick={undoAction} disabled={undoHistory.length === 0 || isReplaying}>
-        <svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M9 15L3 9m0 0l6-6M3 9h12a6 6 0 010 12h-3"/></svg>
-        뒤로가기
-      </button>
-      <button onclick={resetLevel} disabled={isReplaying}>
-        <svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M16.023 9.348h4.992v-.001M2.985 19.644v-4.992m0 0h4.992m-4.993 0l3.181 3.183a8.25 8.25 0 0013.803-3.7M4.031 9.865a8.25 8.25 0 0113.803-3.7l3.181 3.182m0-4.991v4.99"/></svg>
-        리셋
-      </button>
-    </div>
   </header>
 
   <div class="dashboard">
@@ -1401,6 +1401,31 @@
           </div>
           <canvas bind:this={canvasEl} class="board-canvas"></canvas>
         </div>
+
+        <div class="board-controls-row">
+          <button onclick={() => showSettingsModal = true} class="secondary" title="사용자 설정">
+            <svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z"/>
+              <path stroke-linecap="round" stroke-linejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/>
+            </svg>
+            설정
+          </button>
+          <button onclick={undoAction} disabled={undoHistory.length === 0 || isReplaying}>
+            <svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M9 15L3 9m0 0l6-6M3 9h12a6 6 0 010 12h-3"/></svg>
+            뒤로가기
+          </button>
+          <button onclick={resetLevel} disabled={isReplaying}>
+            <svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M16.023 9.348h4.992v-.001M2.985 19.644v-4.992m0 0h4.992m-4.993 0l3.181 3.183a8.25 8.25 0 0013.803-3.7M4.031 9.865a8.25 8.25 0 0113.803-3.7l3.181 3.182m0-4.991v4.99"/></svg>
+            리셋
+          </button>
+          <button onclick={playReplay} class="primary" disabled={isReplaying || packetLog.length === 0}>
+            <svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M14.752 11.168l-3.197-2.132A1 1 0 0010 9.87v4.263a1 1 0 001.555.832l3.197-2.132a1 1 0 000-1.664z" />
+              <path stroke-linecap="round" stroke-linejoin="round" d="M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+            </svg>
+            리플레이
+          </button>
+        </div>
       {:else}
         <div class="loading-state">
           <p>레벨 데이터를 불러오는 중...</p>
@@ -1430,25 +1455,6 @@
           <button type="submit" class="primary" disabled={isReplaying}>불러오기</button>
         </form>
         <button onclick={generateRandomSeed} class="secondary" disabled={isReplaying}>랜덤 생성</button>
-      </section>
-
-      <!-- Logs -->
-      <section class="card panel flex-grow">
-        <div class="panel-header-row">
-          <h2 class="panel-title">궤적 로깅 분석기</h2>
-          <button onclick={playReplay} class="small" disabled={isReplaying || packetLog.length === 0}>
-            재생
-          </button>
-        </div>
-        <div id="debug-log-viewer" class="log-viewer">
-          {#if debugLogs.length === 0}
-            <div class="log-empty">마우스로 노드를 드래그하여 연결을 시작하십시오.</div>
-          {:else}
-            {#each debugLogs as log}
-              <div class="log-line {log.type}">{log.text}</div>
-            {/each}
-          {/if}
-        </div>
       </section>
     </aside>
   </div>
@@ -1573,42 +1579,57 @@
         </div>
       </div>
 
-      <!-- 3. 패킷 상세 디버거 (Packet Inspector) -->
-      <div class="packet-inspector">
-        <h3>패킷 히스토리 인스펙터 (Packet Log Inspector)</h3>
-        <div class="packet-list-container">
-          {#if packetLog.length === 0}
-            <div class="no-packets">드래그를 마쳐서 생성된 패킷 로그가 아직 없습니다.</div>
-          {:else}
-            <table class="packet-table">
-              <thead>
-                <tr>
-                  <th>인덱스</th>
-                  <th>세션 ID</th>
-                  <th>색상 ID</th>
-                  <th>시작 셀</th>
-                  <th>움직임 개수</th>
-                  <th>이동 방향 나열</th>
-                </tr>
-              </thead>
-              <tbody>
-                {#each packetLog as pkt, idx}
-                  <tr class:highlight-error={idx === failedPacketIdx}>
-                    <td>{idx}</td>
-                    <td>{pkt.dragSessionId}</td>
-                    <td>색상 {pkt.colorId}</td>
-                    <td>{pkt.startCell}</td>
-                    <td>{pkt.moves?.length || 0}개</td>
-                    <td>
-                      <span class="move-arrows">
-                        {pkt.moves?.map((m: any) => ['↑', '↓', '←', '→'][m.direction] || '').join(' ')}
-                      </span>
-                    </td>
+      <!-- 3. 패킷 상세 디버거 및 로깅 분석기 그리드 -->
+      <div class="debug-details-grid" style="display: grid; grid-template-columns: 1fr 1fr; gap: 1.5rem; margin-top: 1.5rem;">
+        <div class="packet-inspector" style="margin-top: 0;">
+          <h3>패킷 히스토리 인스펙터 (Packet Log Inspector)</h3>
+          <div class="packet-list-container">
+            {#if packetLog.length === 0}
+              <div class="no-packets">드래그를 마쳐서 생성된 패킷 로그가 아직 없습니다.</div>
+            {:else}
+              <table class="packet-table">
+                <thead>
+                  <tr>
+                    <th>인덱스</th>
+                    <th>세션 ID</th>
+                    <th>색상 ID</th>
+                    <th>시작 셀</th>
+                    <th>움직임 개수</th>
+                    <th>이동 방향 나열</th>
                   </tr>
-                {/each}
-              </tbody>
-            </table>
-          {/if}
+                </thead>
+                <tbody>
+                  {#each packetLog as pkt, idx}
+                    <tr class:highlight-error={idx === failedPacketIdx}>
+                      <td>{idx}</td>
+                      <td>{pkt.dragSessionId}</td>
+                      <td>색상 {pkt.colorId}</td>
+                      <td>{pkt.startCell}</td>
+                      <td>{pkt.moves?.length || 0}개</td>
+                      <td>
+                        <span class="move-arrows">
+                          {pkt.moves?.map((m: any) => ['↑', '↓', '←', '→'][m.direction] || '').join(' ')}
+                        </span>
+                      </td>
+                    </tr>
+                  {/each}
+                </tbody>
+              </table>
+            {/if}
+          </div>
+        </div>
+
+        <div class="log-analyzer-section">
+          <h3>궤적 로깅 분석기 (Action Event Logs)</h3>
+          <div id="debug-log-viewer" class="log-viewer" style="height: 250px; margin-top: 0.5rem; overflow-y: auto;">
+            {#if debugLogs.length === 0}
+              <div class="log-empty">마우스로 노드를 드래그하여 연결을 시작하십시오.</div>
+            {:else}
+              {#each debugLogs as log}
+                <div class="log-line {log.type}">{log.text}</div>
+              {/each}
+            {/if}
+          </div>
         </div>
       </div>
     </div>
@@ -2233,6 +2254,38 @@
     display: grid;
     grid-template-columns: repeat(2, 1fr);
     gap: 1rem;
+  }
+
+  .modal-buttons {
+    display: flex;
+    gap: 1rem;
+    justify-content: center;
+    width: 100%;
+  }
+
+  .modal-buttons button {
+    flex: 1;
+    justify-content: center;
+  }
+
+  .board-controls-row {
+    display: flex;
+    gap: 0.75rem;
+    width: 100%;
+    max-width: 480px;
+    justify-content: center;
+    margin-top: 0.5rem;
+  }
+
+  .board-controls-row button {
+    flex: 1;
+    justify-content: center;
+  }
+
+  @media (max-width: 900px) {
+    .debug-details-grid {
+      grid-template-columns: 1fr !important;
+    }
   }
 
   /* Integrity Debug Viewer Styles */

@@ -1112,14 +1112,6 @@ pub fn generate_flow_free_puzzle(size: usize, min_k: usize, max_k: usize, seed: 
         // 난이도 측정
         let (_, _, int_diff) = calculate_difficulty_metrics(size, size, &endpoints, &solved_grid);
 
-        let diff_cat = if int_diff > 55 {
-            "hard".to_string()
-        } else if int_diff > 35 {
-            "medium".to_string()
-        } else {
-            "easy".to_string()
-        };
-
         return Ok(Board {
             seed: seed.map(|s| s.to_string()).unwrap_or_default(),
             width: size,
@@ -1130,7 +1122,6 @@ pub fn generate_flow_free_puzzle(size: usize, min_k: usize, max_k: usize, seed: 
             endpoints: board_endpoints,
             grid: solved_grid,
             ncdi: int_diff,
-            difficulty: diff_cat,
             min_moves: num_colors,
             min_k: actual_min_k,
             max_k: actual_max_k,

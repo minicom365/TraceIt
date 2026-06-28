@@ -64,6 +64,6 @@ describe('Level Generator Tests', () => {
 
     // 7. 사후 난이도 산출 검증
     const diffLevel = await generateLevel('diff_test');
-    expect(['easy', 'medium', 'hard']).toContain(diffLevel.difficulty);
+    expect(['Very Easy', 'Easy', 'Medium', 'Hard', 'Very Hard']).toContain(diffLevel.difficulty);
   });
 });

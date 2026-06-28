@@ -46,9 +46,11 @@ export interface UnifiedBoard {
  * ncdi에 따라 난이도 등급(difficulty)을 동적으로 계산합니다.
  */
 export function calculateDifficultyFromNcdi(ncdi: number): string {
-  if (ncdi > 55) return 'hard';
-  if (ncdi > 35) return 'medium';
-  return 'easy';
+  if (ncdi > 80) return 'Very Hard';
+  if (ncdi > 60) return 'Hard';
+  if (ncdi > 40) return 'Medium';
+  if (ncdi > 20) return 'Easy';
+  return 'Very Easy';
 }
 
 /**

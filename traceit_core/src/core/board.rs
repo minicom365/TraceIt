@@ -30,7 +30,6 @@ pub struct Board {
     pub endpoints: Vec<UnifiedEndpoint>,
     pub grid: Vec<Vec<String>>,
     pub ncdi: i32,
-    pub difficulty: String,
     pub min_moves: usize,
     pub min_k: usize, // 생성 시 최소 색상수
     pub max_k: usize, // 생성 시 최대 색상수
@@ -48,7 +47,6 @@ impl Board {
             endpoints: Vec::new(),
             grid: vec![vec!["BG".to_string(); width]; height],
             ncdi: 0,
-            difficulty: "easy".to_string(),
             min_moves: 0,
             min_k: 0,
             max_k: 0,
