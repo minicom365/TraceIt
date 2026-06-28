@@ -27,15 +27,16 @@ model Level {
 }
 
 model PlayLog {
-  id        Int      @id @default(autoincrement())
-  userId    String   @default("anonymous")
-  levelId   Int
-  level     Level    @relation(fields: [levelId], references: [id], onDelete: Cascade)
-  success   Boolean
-  moveCount Int
-  timeTaken Int      // in seconds
-  packets   Bytes    // Gzipped event chain packet logs
-  createdAt DateTime @default(now())
+  id         Int      @id @default(autoincrement())
+  userId     String   @default("anonymous")
+  levelId    Int
+  level      Level    @relation(fields: [levelId], references: [id], onDelete: Cascade)
+  success    Boolean
+  moveCount  Int
+  timeTaken  Int      // in seconds
+  packets    Bytes    // Gzipped event chain packet logs
+  pathLength Int      @default(0)
+  createdAt  DateTime @default(now())
 }
 
 model UserSettings {
@@ -43,7 +44,6 @@ model UserSettings {
   lineWidth          Float    @default(0.3)
   colorTheme         String   @default("vivid")
   pathCutRule        String   @default("touch")
-  lastPlaySizeWidth  Int      @default(5)
-  lastPlaySizeHeight Int      @default(5)
+  lastPlayDifficulty String   @default("Medium")
   updatedAt          DateTime @updatedAt
 }

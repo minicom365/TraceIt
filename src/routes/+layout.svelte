@@ -24,7 +24,6 @@
     padding: 0;
     user-select: none;
     -webkit-user-drag: none;
-    touch-action: none; /* Prevents double-tap zoom and scrolling gestures */
   }
 
   :global(body) {

@@ -61,6 +61,7 @@
   }>>([]);
   
   let moveCount = $state(0);
+  let dragSessionCount = $state(0);
   let lastMovedColorId = $state<number | null>(null);
   let gameTimer = $state(0);
   let currentDragSessionId = 0;
@@ -74,11 +75,26 @@
   let showSettingsModal = $state(false);
   let validationError = $state<string | null>(null);
   let boardSize = $state(5);
+  let userStats = $state<any>(null);
+  let playHistory = $state<any[]>([]);
+  let selectedDifficulty = $state('Medium');
+  let minSize = $state(5);
+  let maxSize = $state(8);
   let currentClientX = 0;
   let currentClientY = 0;
   let mouseX = $state(0);
   let mouseY = $state(0);
   let currentDragStartPacketIdx = -1;
+  let hasStartedTimer = $state(false);
+
+  // 플레이 히스토리 필터 상태
+  let historyFilter = $state<'all' | 'solved' | 'unsolved' | 'perfect'>('all');
+  let filteredHistory = $derived(
+    historyFilter === 'solved' ? playHistory.filter(item => item.success) :
+    historyFilter === 'unsolved' ? playHistory.filter(item => !item.success) :
+    historyFilter === 'perfect' ? playHistory.filter(item => item.success && item.bestMoves === item.minMoves) :
+    playHistory
+  );
 
   // 사용자 환경 설정 변수
   let lineWidth = $state(0.3);
@@ -96,8 +112,7 @@
           lineWidth,
           colorTheme,
           pathCutRule,
-          lastPlaySizeWidth: boardSize,
-          lastPlaySizeHeight: boardSize
+          lastPlayDifficulty: selectedDifficulty
         })
       });
       if (level && currentSeed) {
@@ -115,7 +130,7 @@
     }
   }
 
-  async function updateSettingsSizeOnly(size: number) {
+  async function updateSettingsDifficultyOnly(difficulty: string) {
     try {
       await fetch('/api/settings', {
         method: 'POST',
@@ -124,12 +139,11 @@
           lineWidth,
           colorTheme,
           pathCutRule,
-          lastPlaySizeWidth: size,
-          lastPlaySizeHeight: size
+          lastPlayDifficulty: difficulty
         })
       });
     } catch (e) {
-      console.error('마지막 플레이 사이즈 저장 실패:', e);
+      console.error('마지막 플레이 난이도 저장 실패:', e);
     }
   }
 
@@ -159,12 +173,17 @@
           lineWidth = settings.lineWidth;
           colorTheme = settings.colorTheme;
           pathCutRule = settings.pathCutRule;
-          boardSize = settings.lastPlaySizeWidth;
+          selectedDifficulty = settings.lastPlayDifficulty || 'Medium';
         }
       } catch (e) {
         console.error('설정 로드 실패:', e);
       }
-      loadLevelBySeed(currentSeed);
+      loadStats();
+      if (urlSeed) {
+        loadLevelBySeed(urlSeed);
+      } else {
+        loadNewPuzzleByDifficulty();
+      }
     }
 
     seedInput = currentSeed;
@@ -187,22 +206,97 @@
     }, 20);
   }
 
-  async function loadLevelBySeed(seed: string) {
+  async function loadStats() {
+    try {
+      const res = await fetch(`/api/stats?userId=${userId}`);
+      if (res.ok) {
+        const data = await res.json();
+        userStats = data.stats;
+        playHistory = data.history;
+      }
+    } catch (e) {
+      console.error('통계 로드 실패:', e);
+    }
+  }
+
+  async function logLevelStarted(levelId: number) {
+    try {
+      await fetch('/api/replay', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          userId,
+          levelId,
+          success: false,
+          moveCount: 0,
+          timeTaken: 0,
+          packets: []
+        })
+      });
+      loadStats();
+    } catch (e) {
+      console.error('레벨 시작 로그 기록 실패:', e);
+    }
+  }
+
+  function applyLevelData(data: any) {
     if (timerInterval) clearInterval(timerInterval);
     validationError = null;
     showClearModal = false;
-    currentSeed = seed;
-    seedInput = seed;
+    currentSeed = data.seed;
+    seedInput = data.seed;
 
     // URL 동기화
     if (typeof window !== 'undefined') {
       const url = new URL(window.location.href);
-      if (url.searchParams.get('seed') !== seed) {
-        url.searchParams.set('seed', seed);
+      if (url.searchParams.get('seed') !== data.seed) {
+        url.searchParams.set('seed', data.seed);
         window.history.pushState({}, '', url.toString());
       }
     }
 
+    level = data;
+    boardSize = data.width;
+    updateSettingsDifficultyOnly(selectedDifficulty);
+
+    // Initialize paths
+    committedPaths = {};
+    draftPaths = {};
+    originalCommittedPaths = {};
+    endpoints.forEach((ep: any) => {
+      committedPaths[ep.colorId] = [];
+      draftPaths[ep.colorId] = [];
+    });
+    activeColorId = null;
+    draftPath = [];
+    undoHistory = [];
+    moveCount = 0;
+    dragSessionCount = 0;
+    lastMovedColorId = null;
+    gameTimer = 0;
+    hasStartedTimer = false;
+    if (timerInterval) {
+      clearInterval(timerInterval);
+      timerInterval = null;
+    }
+    packetLog = [];
+    serverSimulatedPaths = null;
+    localSimulatedPaths = null;
+    failedPacketIdx = null;
+    debugViewerValidationError = null;
+    debugLogs = [];
+
+    // Log level started to database
+    logLevelStarted(data.id);
+
+    addLog(`[스테이지 로드] Seed: ${level.seed} (${level.width}x${level.height})`, 'system');
+    
+    tick().then(() => {
+      resizeCanvas();
+    });
+  }
+
+  async function loadLevelBySeed(seed: string) {
     try {
       const res = await fetch(`/api/level?seed=${encodeURIComponent(seed)}&width=${boardSize}&height=${boardSize}`);
       if (!res.ok) {
@@ -210,45 +304,68 @@
         return;
       }
       const data = await res.json();
-      level = data;
-      boardSize = data.width;
-      updateSettingsSizeOnly(data.width);
-
-      // Initialize paths
-      committedPaths = {};
-      draftPaths = {};
-      originalCommittedPaths = {};
-      endpoints.forEach((ep: any) => {
-        committedPaths[ep.colorId] = [];
-        draftPaths[ep.colorId] = [];
-      });
-      activeColorId = null;
-      draftPath = [];
-      undoHistory = [];
-      moveCount = 0;
-      lastMovedColorId = null;
-      gameTimer = 0;
-      packetLog = [];
-      serverSimulatedPaths = null;
-      localSimulatedPaths = null;
-      failedPacketIdx = null;
-      debugViewerValidationError = null;
-      debugLogs = [];
-
-      gameStartTime = Date.now();
-      timerInterval = setInterval(() => {
-        if (!isReplaying && !showClearModal) {
-          gameTimer++;
-        }
-      }, 1000);
-
-      addLog(`[스테이지 로드] Seed: ${level.seed} (${level.width}x${level.height})`, 'system');
-      
-      await tick();
-      resizeCanvas();
+      applyLevelData(data);
     } catch (e: any) {
       addLog(`서버 로드 오류: ${e.message}`, 'system');
     }
+  }
+
+  async function loadNewPuzzleByDifficulty() {
+    isSyncingSettings = true;
+    addLog(`[새 게임 생성] 난이도: ${selectedDifficulty}, 크기: ${minSize}~${maxSize}`, 'system');
+
+    let attempts = 0;
+    const maxAttempts = 30;
+    let bestLevel: any = null;
+    let bestDiffError = Infinity;
+
+    let minNcdi = 0;
+    let maxNcdi = 100;
+    if (selectedDifficulty === 'Very Easy') { minNcdi = 0; maxNcdi = 20; }
+    else if (selectedDifficulty === 'Easy') { minNcdi = 21; maxNcdi = 40; }
+    else if (selectedDifficulty === 'Medium') { minNcdi = 41; maxNcdi = 60; }
+    else if (selectedDifficulty === 'Hard') { minNcdi = 61; maxNcdi = 80; }
+    else if (selectedDifficulty === 'Very Hard') { minNcdi = 81; maxNcdi = 120; }
+
+    while (attempts < maxAttempts) {
+      attempts++;
+      const size = Math.floor(Math.random() * (maxSize - minSize + 1)) + minSize;
+      const randSeed = Math.random().toString(36).substring(2, 10);
+      
+      try {
+        const res = await fetch(`/api/level?seed=${encodeURIComponent(randSeed)}&width=${size}&height=${size}`);
+        if (res.ok) {
+          const data = await res.json();
+          const ncdi = data.ncdi;
+          
+          if (ncdi >= minNcdi && ncdi <= maxNcdi) {
+            addLog(`[생성 성공] ${attempts}회 시도만에 매칭되는 퍼즐 발견 (NCDI: ${ncdi})`, 'success');
+            applyLevelData(data);
+            isSyncingSettings = false;
+            return;
+          }
+          
+          let error = 0;
+          if (ncdi < minNcdi) error = minNcdi - ncdi;
+          else if (ncdi > maxNcdi) error = ncdi - maxNcdi;
+          
+          if (error < bestDiffError) {
+            bestDiffError = error;
+            bestLevel = data;
+          }
+        }
+      } catch (e) {
+        console.error('필터링 중 생성 오류:', e);
+      }
+    }
+
+    if (bestLevel) {
+      addLog(`[생성 경고] ${maxAttempts}회 시도 내 정확한 조건의 맵이 없어 가장 가까운 퍼즐 적용 (NCDI: ${bestLevel.ncdi})`, 'system');
+      applyLevelData(bestLevel);
+    } else {
+      addLog('새로운 퍼즐 생성에 실패했습니다.', 'system');
+    }
+    isSyncingSettings = false;
   }
 
   function resizeCanvas() {
@@ -353,6 +470,16 @@
       }
 
       if (targetColorId) {
+        if (!hasStartedTimer) {
+          hasStartedTimer = true;
+          gameStartTime = Date.now();
+          if (timerInterval) clearInterval(timerInterval);
+          timerInterval = setInterval(() => {
+            if (!isReplaying && !showClearModal) {
+              gameTimer++;
+            }
+          }, 1000);
+        }
         if (gridEl) {
           const gridRect = gridEl.getBoundingClientRect();
           mouseX = clientX - gridRect.left;
@@ -482,7 +609,18 @@
             const isTargetOccupied = Object.entries(committedPaths).some(([cIdStr, p]) => {
               return parseInt(cIdStr) !== activeColorId && p.includes(firstStepCell);
             });
-            const threshold = isTargetOccupied ? collisionInsertionThreshold : normalInsertionThreshold;
+            
+            const ep = endpoints.find((e: any) => e.colorId === activeColorId);
+            const targetEpCell = ep ? (draftPath[0] === ep.start ? ep.end : ep.start) : -1;
+            const isTargetEp = firstStepCell === targetEpCell;
+            const isAdjacentToTargetEp = targetEpCell !== -1 && isNormalAdjacent(firstStepCell, targetEpCell);
+
+            let threshold = isTargetOccupied ? collisionInsertionThreshold : normalInsertionThreshold;
+            if (isTargetEp) {
+              threshold = Math.min(threshold, 0.15);
+            } else if (isAdjacentToTargetEp) {
+              threshold = Math.min(threshold, 0.35);
+            }
 
             if (firstPct < threshold) {
               drawPaths(); // 꼬리 애니메이션 실시간 렌더링
@@ -631,6 +769,7 @@
         // We allow committing incomplete paths as long as it has elements
         if (draftPath.length >= 1) {
           committedPaths = JSON.parse(JSON.stringify(draftPaths));
+          dragSessionCount++;
           if (activeColorId !== lastMovedColorId) {
             moveCount++;
             lastMovedColorId = activeColorId;
@@ -696,12 +835,22 @@
         currentClientX = e.touches[0].clientX;
         currentClientY = e.touches[0].clientY;
         if (gridEl && gridEl.contains(e.target as Node)) {
-          startDraw(e.touches[0].clientX, e.touches[0].clientY);
+          const target = e.target as HTMLElement;
+          if (target.closest('button, select, input, a')) return;
+
+          const idx = getCellIndex(currentClientX, currentClientY);
+          if (idx !== -1 && !obstacles.includes(idx)) {
+            if (e.cancelable) e.preventDefault();
+            startDraw(e.touches[0].clientX, e.touches[0].clientY);
+          }
         }
       }
-    });
+    }, { passive: false });
     window.addEventListener('touchmove', (e) => {
       if (isSyncingSettings) return;
+      if (isDrawing && e.cancelable) {
+        e.preventDefault();
+      }
       if (e.touches.length > 0) {
         currentClientX = e.touches[0].clientX;
         currentClientY = e.touches[0].clientY;
@@ -713,7 +862,7 @@
         moveDraw(e.touches[0].clientX, e.touches[0].clientY);
         drawPaths();
       }
-    });
+    }, { passive: false });
     window.addEventListener('touchend', () => {
       if (isSyncingSettings) return;
       endDraw();
@@ -791,8 +940,20 @@
 
   function resetLevel() {
     if (isSyncingSettings || isReplaying) return;
-    loadLevelBySeed(currentSeed);
-    addLog('[초기화] 현재 스테이지 리셋', 'system');
+    committedPaths = {};
+    draftPath = [];
+    draftPaths = {};
+    undoHistory = [];
+    moveCount = 0;
+    dragSessionCount = 0;
+    lastMovedColorId = null;
+    packetLog = [];
+    serverSimulatedPaths = null;
+    localSimulatedPaths = null;
+    failedPacketIdx = null;
+    debugViewerValidationError = null;
+    drawPaths();
+    addLog('[초기화] 현재 스테이지 그리기 상태 리셋 (경과시간 유지)', 'system');
   }
 
   function drawPaths() {
@@ -1117,6 +1278,7 @@
         addLog('[서버 검증 완료] 무결성 패킷 검증 성공!', 'success');
         showClearModal = true;
         if (timerInterval) clearInterval(timerInterval);
+        loadStats();
       } else {
         validationError = data.error || '검증 실패';
         serverSimulatedPaths = data.serverSimulatedPaths || null;
@@ -1473,26 +1635,142 @@
 
     <!-- Side Control Panel -->
     <aside class="sidebar">
-      <!-- Seed Loader -->
+      <!-- 난이도 및 격자 범위 설정 -->
       <section class="card panel">
-        <h2 class="panel-title">시드 / 맵 크기</h2>
-        <form onsubmit={handleCustomSeedSubmit} class="seed-form">
-          <input 
-            type="text" 
-            bind:value={seedInput} 
-            placeholder="임의의 시드 텍스트..."
-            required
-            disabled={isReplaying}
-          />
-          <select bind:value={boardSize} disabled={isReplaying}>
-            <option value={5}>5 x 5</option>
-            <option value={6}>6 x 6</option>
-            <option value={7}>7 x 7</option>
-            <option value={8}>8 x 8</option>
-          </select>
-          <button type="submit" class="primary" disabled={isReplaying}>불러오기</button>
-        </form>
-        <button onclick={generateRandomSeed} class="secondary" disabled={isReplaying}>랜덤 생성</button>
+        <h2 class="panel-title">게임 설정</h2>
+        <div class="setting-form" style="display: flex; flex-direction: column; gap: 0.8rem; text-align: left;">
+          <div class="setting-item">
+            <label style="font-size: 0.85rem; color: var(--text-muted); margin-bottom: 0.3rem; display: block;">목표 난이도</label>
+            <select bind:value={selectedDifficulty} disabled={isReplaying || isSyncingSettings} style="width: 100%;">
+              <option value="Very Easy">Very Easy (NCDI ≤ 20)</option>
+              <option value="Easy">Easy (21–40)</option>
+              <option value="Medium">Medium (41–60)</option>
+              <option value="Hard">Hard (61–80)</option>
+              <option value="Very Hard">Very Hard (81+)</option>
+            </select>
+          </div>
+          <div style="display: flex; gap: 0.5rem;">
+            <div class="setting-item" style="flex: 1;">
+              <label style="font-size: 0.85rem; color: var(--text-muted); margin-bottom: 0.3rem; display: block;">최소 크기</label>
+              <select bind:value={minSize} disabled={isReplaying || isSyncingSettings} style="width: 100%;">
+                <option value={5}>5 x 5</option>
+                <option value={6}>6 x 6</option>
+                <option value={7}>7 x 7</option>
+                <option value={8}>8 x 8</option>
+                <option value={9}>9 x 9</option>
+                <option value={10}>10 x 10</option>
+                <option value={11}>11 x 11</option>
+                <option value={12}>12 x 12</option>
+                <option value={13}>13 x 13</option>
+                <option value={14}>14 x 14</option>
+                <option value={15}>15 x 15</option>
+              </select>
+            </div>
+            <div class="setting-item" style="flex: 1;">
+              <label style="font-size: 0.85rem; color: var(--text-muted); margin-bottom: 0.3rem; display: block;">최대 크기</label>
+              <select bind:value={maxSize} disabled={isReplaying || isSyncingSettings} style="width: 100%;">
+                <option value={5}>5 x 5</option>
+                <option value={6}>6 x 6</option>
+                <option value={7}>7 x 7</option>
+                <option value={8}>8 x 8</option>
+                <option value={9}>9 x 9</option>
+                <option value={10}>10 x 10</option>
+                <option value={11}>11 x 11</option>
+                <option value={12}>12 x 12</option>
+                <option value={13}>13 x 13</option>
+                <option value={14}>14 x 14</option>
+                <option value={15}>15 x 15</option>
+              </select>
+            </div>
+          </div>
+          <button onclick={loadNewPuzzleByDifficulty} class="primary" disabled={isReplaying || isSyncingSettings} style="margin-top: 0.4rem; padding: 0.7rem;">
+            {#if isSyncingSettings}생성 중...{:else}새 게임 생성{/if}
+          </button>
+        </div>
+      </section>
+
+      <!-- 사용자 플레이 통계 -->
+      <section class="card panel">
+        <h2 class="panel-title">플레이 통계</h2>
+        {#if userStats}
+          <div class="stats-grid" style="display: grid; grid-template-columns: repeat(2, 1fr); gap: 0.5rem; text-align: left; margin-bottom: 0.5rem;">
+            <div class="stat-mini-box" style="background: rgba(255,255,255,0.02); padding: 0.5rem; border-radius: 6px; border: 1px solid rgba(255,255,255,0.05);">
+              <div style="font-size: 0.75rem; color: var(--text-muted);">총 해결 수</div>
+              <div style="font-size: 1.1rem; font-weight: bold; color: var(--success);">{userStats.clearedCount}</div>
+            </div>
+            <div class="stat-mini-box" style="background: rgba(255,255,255,0.02); padding: 0.5rem; border-radius: 6px; border: 1px solid rgba(255,255,255,0.05);">
+              <div style="font-size: 0.75rem; color: var(--text-muted);">총 미해결 수</div>
+              <div style="font-size: 1.1rem; font-weight: bold; color: var(--danger);">{userStats.unsolvedCount}</div>
+            </div>
+            <div class="stat-mini-box" style="background: rgba(255,255,255,0.02); padding: 0.5rem; border-radius: 6px; border: 1px solid rgba(255,255,255,0.05); grid-column: span 2;">
+              <div style="font-size: 0.75rem; color: var(--text-muted);">평균 오버런 (최소 이동 대비)</div>
+              <div style="font-size: 1.1rem; font-weight: bold; color: var(--primary);">{userStats.avgOverrunPct}%</div>
+            </div>
+            <div class="stat-mini-box" style="background: rgba(255,255,255,0.02); padding: 0.5rem; border-radius: 6px; border: 1px solid rgba(255,255,255,0.05); grid-column: span 2;">
+              <div style="font-size: 0.75rem; color: var(--text-muted);">색상 길이당 풀이시간</div>
+              <div style="font-size: 1.1rem; font-weight: bold; color: var(--accent);">{userStats.avgSecsPerCell}초/칸</div>
+            </div>
+          </div>
+        {:else}
+          <p style="font-size: 0.85rem; color: var(--text-muted);">통계를 불러오는 중...</p>
+        {/if}
+      </section>
+
+      <!-- 플레이 기록 리스트 -->
+      <section class="card panel" style="max-height: 400px; display: flex; flex-direction: column;">
+        <h2 class="panel-title">플레이 히스토리</h2>
+        
+        <!-- 분류 버튼 그룹 -->
+        <div class="filter-buttons" style="display: flex; gap: 0.3rem; margin-bottom: 0.5rem;">
+          <button class="small" class:active={historyFilter === 'all'} onclick={() => historyFilter = 'all'} style="flex: 1; padding: 0.3rem; font-size: 0.75rem;">
+            전체
+          </button>
+          <button class="small" class:active={historyFilter === 'solved'} onclick={() => historyFilter = 'solved'} style="flex: 1; padding: 0.3rem; font-size: 0.75rem;">
+            해결
+          </button>
+          <button class="small" class:active={historyFilter === 'unsolved'} onclick={() => historyFilter = 'unsolved'} style="flex: 1; padding: 0.3rem; font-size: 0.75rem;">
+            미해결
+          </button>
+          <button class="small" class:active={historyFilter === 'perfect'} onclick={() => historyFilter = 'perfect'} style="flex: 1; padding: 0.3rem; font-size: 0.75rem;">
+            퍼펙트
+          </button>
+        </div>
+
+        <div style="overflow-y: auto; flex: 1; display: flex; flex-direction: column; gap: 0.5rem; padding-right: 0.2rem; max-height: 240px;">
+          {#if filteredHistory.length > 0}
+            {#each filteredHistory as item}
+              <div class="history-item" style="background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.06); padding: 0.5rem; border-radius: 6px; display: flex; justify-content: space-between; align-items: center; text-align: left;">
+                <div>
+                  <div style="font-size: 0.85rem; font-weight: bold; color: {item.success ? 'var(--success)' : 'var(--text-muted)'}; display: flex; align-items: center; gap: 0.3rem;">
+                    <span>{item.width}x{item.height}</span>
+                    <span style="font-size: 0.7rem; padding: 1px 4px; border-radius: 3px; background: rgba(255,255,255,0.1); color: var(--text-muted);">{item.difficulty}</span>
+                    {#if item.success}
+                      {#if item.bestMoves === item.minMoves}
+                        <span style="font-size: 0.65rem; color: #fbbf24; font-weight: bold;">(Perfect)</span>
+                      {:else}
+                        <span style="font-size: 0.65rem; color: var(--success); font-weight: normal;">(Solved)</span>
+                      {/if}
+                    {:else}
+                      <span style="font-size: 0.65rem; color: var(--danger); font-weight: normal;">(Attempting)</span>
+                    {/if}
+                  </div>
+                  <div style="font-size: 0.75rem; color: var(--text-muted); margin-top: 0.15rem;">
+                    {#if item.success}
+                      기록: {item.bestTime}초 / {item.bestMoves}이동 (최소: {item.minMoves})
+                    {:else}
+                      미해결 상태
+                    {/if}
+                  </div>
+                </div>
+                <button onclick={() => loadLevelBySeed(item.seed)} class="small secondary" style="padding: 0.25rem 0.5rem; font-size: 0.75rem;" disabled={isReplaying}>
+                  다시 풀기
+                </button>
+              </div>
+            {/each}
+          {:else}
+            <p style="font-size: 0.85rem; color: var(--text-muted); text-align: center; margin: auto 0;">조건에 맞는 기록이 없습니다.</p>
+          {/if}
+        </div>
       </section>
     </aside>
   </div>
@@ -1681,7 +1959,20 @@
         <p class="modal-desc">
           서버의 리플레이 시뮬레이터 검증 결과, 노선 무결성 검증을 완벽하게 통과하였습니다!
         </p>
-        <div class="modal-stats">
+
+        {#if level}
+          {#if dragSessionCount === level.minMoves}
+            <div class="badge-all-perfect" style="background: linear-gradient(135deg, #ec4899, #8b5cf6); color: white; padding: 0.5rem 1rem; border-radius: 8px; font-weight: bold; font-size: 1.1rem; text-shadow: 0 0 10px rgba(236, 72, 153, 0.6); margin: 0.8rem auto; display: inline-block; animation: pulse 1.5s infinite;">
+              👑 ALL PERFECT! (드래그 수정 없음)
+            </div>
+          {:else if moveCount === level.minMoves}
+            <div class="badge-perfect" style="background: linear-gradient(135deg, #10b981, #3b82f6); color: white; padding: 0.5rem 1rem; border-radius: 8px; font-weight: bold; font-size: 1.1rem; text-shadow: 0 0 10px rgba(16, 185, 129, 0.6); margin: 0.8rem auto; display: inline-block;">
+              ⭐ PERFECT CLEAR! (최소 이동 성공)
+            </div>
+          {/if}
+        {/if}
+
+        <div class="modal-stats" style="margin-top: 0.5rem;">
           <div class="stat-box">
             <span class="label">소요 시간</span>
             <span class="value">{formatTime(gameTimer)}</span>
@@ -1690,9 +1981,13 @@
             <span class="label">이동 횟수</span>
             <span class="value">{moveCount}</span>
           </div>
+          <div class="stat-box">
+            <span class="label">드래그 횟수</span>
+            <span class="value">{dragSessionCount}</span>
+          </div>
         </div>
         <div class="modal-buttons">
-          <button class="primary" onclick={() => generateRandomSeed()}>다음 랜덤 스테이지</button>
+          <button class="primary" onclick={loadNewPuzzleByDifficulty}>다음 스테이지</button>
           <button onclick={() => { showClearModal = false; }}>계속 보기</button>
         </div>
       </div>
@@ -1789,6 +2084,10 @@
   @keyframes spin {
     0% { transform: rotate(0deg); }
     100% { transform: rotate(360deg); }
+  }
+
+  :global(*), :global(*::before), :global(*::after) {
+    box-sizing: border-box;
   }
 
   .game-container {
@@ -1903,6 +2202,46 @@
     }
   }
 
+  @media (max-width: 500px) {
+    .game-container {
+      padding: 0.75rem;
+      gap: 1rem;
+    }
+    .card {
+      padding: 1rem;
+      border-radius: 16px;
+    }
+    .stats-row {
+      display: grid !important;
+      grid-template-columns: repeat(5, 1fr) !important;
+      padding: 0.5rem 0.2rem !important;
+      gap: 2px !important;
+    }
+    .stat-box .label {
+      font-size: 0.6rem !important;
+    }
+    .stat-box .value {
+      font-size: 0.85rem !important;
+    }
+    .board-controls-row {
+      gap: 0.4rem !important;
+      flex-wrap: wrap !important;
+    }
+    .board-controls-row button {
+      padding: 0.5rem 0.3rem !important;
+      font-size: 0.75rem !important;
+      gap: 0.2rem !important;
+      min-width: 0 !important;
+    }
+    .board-controls-row button svg {
+      width: 13px !important;
+      height: 13px !important;
+    }
+    .logo-area h1 {
+      font-size: 1.8rem !important;
+    }
+  }
+
   .card {
     background: var(--bg-card);
     backdrop-filter: blur(16px);
@@ -1917,6 +2256,8 @@
     flex-direction: column;
     align-items: center;
     gap: 1.5rem;
+    min-width: 0;
+    width: 100%;
   }
 
   .stats-row {
@@ -1952,9 +2293,11 @@
     position: relative;
     background: #0b0f19;
     border-radius: 20px;
-    padding: 10px;
+    padding: 0px;
     box-shadow: inset 0 4px 20px rgba(0, 0, 0, 0.8);
-    touch-action: none;
+    touch-action: auto;
+    width: 100%;
+    box-sizing: border-box;
   }
 
   .board-grid {
@@ -2061,8 +2404,8 @@
 
   .board-canvas {
     position: absolute;
-    top: 10px;
-    left: 10px;
+    top: 0px;
+    left: 0px;
     pointer-events: none;
     z-index: 3;
   }
@@ -2456,7 +2799,7 @@
 
   .path-item {
     display: flex;
-    align-items: center;
+    align-items: flex-start;
     gap: 0.4rem;
     background: rgba(255, 255, 255, 0.02);
     padding: 0.3rem 0.5rem;
@@ -2469,6 +2812,7 @@
     height: 6px;
     border-radius: 50%;
     display: inline-block;
+    margin-top: 4px;
   }
 
   .path-color-name {
@@ -2478,10 +2822,13 @@
 
   .path-coords {
     color: #f3f4f6;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    word-break: break-all;
     flex-grow: 1;
+  }
+
+  .move-arrows {
+    word-break: break-all;
+    white-space: normal;
   }
 
   .no-data-msg {
@@ -2606,5 +2953,12 @@
 
   @keyframes spin {
     to { transform: rotate(360deg); }
+  }
+
+  button.small.active {
+    background: var(--primary) !important;
+    color: white !important;
+    border-color: var(--primary) !important;
+    box-shadow: 0 0 10px rgba(99, 102, 241, 0.4);
   }
 </style>

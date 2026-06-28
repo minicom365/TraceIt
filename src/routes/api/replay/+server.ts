@@ -30,14 +30,20 @@ export const POST: RequestHandler = async ({ request }) => {
     });
     const pathCutRule = settingsDb?.pathCutRule || 'touch';
 
-    // Verify replay integrity (de-serialization happens inside using our codec decoders)
-    const validation = validateReplay(levelDb, JSON.stringify(packets), pathCutRule);
-    if (!validation.valid) {
-      return json({ 
-        error: `무결성 검사 실패: ${validation.reason}`,
-        failedPacketIndex: validation.failedPacketIndex,
-        serverSimulatedPaths: validation.serverSimulatedPaths
-      }, { status: 400 });
+    // Verify replay integrity (de-serialization happens inside using our codec decoders) if successful
+    let validation: any = { valid: true, serverSimulatedPaths: {} };
+    let pathLength = 0;
+
+    if (success) {
+      validation = validateReplay(levelDb, JSON.stringify(packets), pathCutRule);
+      if (!validation.valid) {
+        return json({ 
+          error: `무결성 검사 실패: ${validation.reason}`,
+          failedPacketIndex: validation.failedPacketIndex,
+          serverSimulatedPaths: validation.serverSimulatedPaths
+        }, { status: 400 });
+      }
+      pathLength = Object.values(validation.serverSimulatedPaths || {}).reduce((sum: number, p: any) => sum + p.length, 0);
     }
 
     // Gzip compress the packets JSON to save database space (data swelling prevention)
@@ -51,6 +57,7 @@ export const POST: RequestHandler = async ({ request }) => {
         success: Boolean(success),
         moveCount: Number(moveCount),
         timeTaken: Number(timeTaken),
+        pathLength: Number(pathLength),
         packets: Buffer.from(compressedPackets)
       }
     });

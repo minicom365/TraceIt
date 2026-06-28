@@ -16,8 +16,7 @@ export const GET: RequestHandler = async () => {
         lineWidth: 0.3,
         colorTheme: 'vivid',
         pathCutRule: 'touch',
-        lastPlaySizeWidth: 5,
-        lastPlaySizeHeight: 5,
+        lastPlayDifficulty: 'Medium',
       },
     });
     return json(settings);
@@ -37,8 +36,7 @@ export const POST: RequestHandler = async ({ request }) => {
         lineWidth: data.lineWidth !== undefined ? Number(data.lineWidth) : undefined,
         colorTheme: data.colorTheme !== undefined ? String(data.colorTheme) : undefined,
         pathCutRule: data.pathCutRule !== undefined ? String(data.pathCutRule) : undefined,
-        lastPlaySizeWidth: data.lastPlaySizeWidth !== undefined ? Number(data.lastPlaySizeWidth) : undefined,
-        lastPlaySizeHeight: data.lastPlaySizeHeight !== undefined ? Number(data.lastPlaySizeHeight) : undefined,
+        lastPlayDifficulty: data.lastPlayDifficulty !== undefined ? String(data.lastPlayDifficulty) : undefined,
       },
     });
 
