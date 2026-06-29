@@ -420,4 +420,34 @@ mod tests {
         let res = solver.solve().unwrap();
         assert!(res.0.is_none(), "Should detect multiple solutions (not unique)");
     }
+
+    #[test]
+    fn test_seed_8us3yk59() {
+        let mut endpoints = HashMap::new();
+        endpoints.insert("C1".to_string(), vec![(1, 7), (6, 5)]);
+        endpoints.insert("C2".to_string(), vec![(7, 3), (6, 2)]);
+        endpoints.insert("C3".to_string(), vec![(2, 0), (0, 0)]);
+        endpoints.insert("C4".to_string(), vec![(5, 7), (7, 7)]);
+        endpoints.insert("C5".to_string(), vec![(2, 1), (1, 0)]);
+        endpoints.insert("C6".to_string(), vec![(4, 5), (3, 6)]);
+        endpoints.insert("C7".to_string(), vec![(1, 4), (2, 5)]);
+        endpoints.insert("C8".to_string(), vec![(1, 6), (6, 1)]);
+        endpoints.insert("C9".to_string(), vec![(7, 1), (3, 3)]);
+
+        let solver = FlowFreeSATSolver::new(8, 8, endpoints);
+        let res = solver.solve().unwrap();
+        
+        // Let's print the solution if one is found
+        if let Some(ref grid) = res.0 {
+            println!("Unique solution found:");
+            for r in 0..8 {
+                let row_str: Vec<String> = (0..8).map(|c| grid[r][c].clone()).collect();
+                println!("{:?}", row_str);
+            }
+        } else {
+            println!("Solver correctly returned None (Multiple solutions or No solution found)");
+        }
+        
+        assert!(res.0.is_none(), "Expected no unique solution, but got one!");
+    }
 }
