@@ -119,6 +119,17 @@ export function interpolatePath(
     start: e.cells[0],
     end: e.cells[1]
   }));
+
+  // 활성 색상의 경로가 이미 완주 지점에 도달했고, 되돌아가는 드래그가 아니면 BFS 탐색 방지
+  const activeEp = endpoints.find(e => e.colorId === activeColorId);
+  const isActiveCompleted = activeEp && draftPath.length >= 2 && (
+    (draftPath[0] === activeEp.start && draftPath[draftPath.length - 1] === activeEp.end) ||
+    (draftPath[0] === activeEp.end && draftPath[draftPath.length - 1] === activeEp.start)
+  );
+  const isBacktrack = draftPath.includes(to);
+  if (isActiveCompleted && !isBacktrack) {
+    return [];
+  }
   const obstacles = level.elements.find(e => e.type === 'obstacle')?.cells || [];
   const bridges = level.elements.find(e => e.type === 'bridge')?.cells || [];
   const warps = level.elements.filter(e => e.type === 'warp').map(e => ({

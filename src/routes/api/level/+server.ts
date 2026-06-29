@@ -6,7 +6,7 @@ import type { RequestHandler } from './$types';
 import { prisma } from '$lib/server/db';
 import { generateLevel } from '$lib/server/generator';
 import { parseDbLevel, serializeBoardForDb } from '$lib/server/adapter';
-import { DIFFICULTY_RANGES, type DifficultyLevel } from '$lib/shared/difficulty';
+import { DIFFICULTY_RANGES, type DifficultyLevel, getDifficultyFromLevelNumber } from '$lib/shared/difficulty';
 
 async function getOrGenerateLevel(dbSeed: string, width: number, height: number, minK = 0, maxK = 0) {
   let level = await prisma.level.findUnique({
@@ -101,7 +101,16 @@ async function getOrGenerateLevel(dbSeed: string, width: number, height: number,
 
 export const GET: RequestHandler = async ({ url }) => {
   const seed = url.searchParams.get('seed');
-  const difficultyParam = url.searchParams.get('difficulty') as DifficultyLevel | null;
+  const difficultyParamRaw = url.searchParams.get('difficulty');
+  let difficultyParam: DifficultyLevel | null = null;
+  if (difficultyParamRaw) {
+    const parsed = parseInt(difficultyParamRaw);
+    if (!isNaN(parsed)) {
+      difficultyParam = getDifficultyFromLevelNumber(parsed);
+    } else {
+      difficultyParam = difficultyParamRaw as DifficultyLevel;
+    }
+  }
 
   try {
     if (difficultyParam && DIFFICULTY_RANGES[difficultyParam]) {

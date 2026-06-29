@@ -14,6 +14,11 @@
     type EngineLevel
   } from '$lib/shared/traceEngine';
   import { getProceduralColor } from '$lib/shared/color';
+  import { 
+    type DifficultyLevel,
+    getDifficultyFromLevelNumber,
+    getLevelNumberFromDifficulty 
+  } from '$lib/shared/difficulty';
 
   // --- 사용자 설정 테이블 (동적 연관 변수) ---
   // 경로 폭과 삽입(진입) 임계값들은 서로 강한 기하학적 연관관계를 가집니다.
@@ -101,6 +106,7 @@
   let colorTheme = $state('vivid');
   let pathCutRule = $state('touch');
   let isSyncingSettings = $state(false);
+  let isGeneratingLevel = $state(false);
 
   async function updateSettings() {
     isSyncingSettings = true;
@@ -154,7 +160,8 @@
   function handleDifficultyChange() {
     if (typeof window !== 'undefined') {
       const url = new URL(window.location.href);
-      url.searchParams.set('difficulty', selectedDifficulty);
+      const levelNum = getLevelNumberFromDifficulty(selectedDifficulty as DifficultyLevel);
+      url.searchParams.set('difficulty', String(levelNum));
       url.searchParams.delete('seed');
       window.history.pushState({}, '', url.toString());
     }
@@ -170,7 +177,16 @@
 
     const urlParams = new URLSearchParams(window.location.search);
     const urlSeed = urlParams.get('seed');
-    const urlDifficulty = urlParams.get('difficulty');
+    const urlDifficultyParam = urlParams.get('difficulty');
+    let urlDifficulty: DifficultyLevel | undefined;
+    if (urlDifficultyParam) {
+      const parsed = parseInt(urlDifficultyParam);
+      if (!isNaN(parsed)) {
+        urlDifficulty = getDifficultyFromLevelNumber(parsed);
+      } else {
+        urlDifficulty = urlDifficultyParam as DifficultyLevel;
+      }
+    }
     
     if (urlSeed) {
       currentSeed = urlSeed;
@@ -196,6 +212,14 @@
         console.error('설정 로드 실패:', e);
       }
       loadStats();
+      
+      if (typeof window !== 'undefined') {
+        const url = new URL(window.location.href);
+        const levelNum = getLevelNumberFromDifficulty(selectedDifficulty as DifficultyLevel);
+        url.searchParams.set('difficulty', String(levelNum));
+        window.history.replaceState({}, '', url.toString());
+      }
+
       if (urlSeed) {
         loadLevelBySeed(urlSeed);
       } else {
@@ -262,7 +286,7 @@
     currentSeed = data.seed;
     seedInput = data.seed;
 
-    // URL 동기화
+    // URL 동기화 (난이도를 숫자로 변환하여 쿼리에 세팅)
     if (typeof window !== 'undefined') {
       const url = new URL(window.location.href);
       let changed = false;
@@ -270,8 +294,9 @@
         url.searchParams.set('seed', data.seed);
         changed = true;
       }
-      if (url.searchParams.get('difficulty') !== selectedDifficulty) {
-        url.searchParams.set('difficulty', selectedDifficulty);
+      const levelNum = getLevelNumberFromDifficulty(selectedDifficulty as DifficultyLevel);
+      if (url.searchParams.get('difficulty') !== String(levelNum)) {
+        url.searchParams.set('difficulty', String(levelNum));
         changed = true;
       }
       if (changed) {
@@ -321,10 +346,13 @@
   }
 
   async function loadLevelBySeed(seed: string, width?: number, height?: number) {
+    isGeneratingLevel = true;
     try {
-      const w = width || boardSize;
-      const h = height || boardSize;
-      const res = await fetch(`/api/level?seed=${encodeURIComponent(seed)}&width=${w}&height=${h}`);
+      let url = `/api/level?seed=${encodeURIComponent(seed)}`;
+      if (width !== undefined && height !== undefined) {
+        url += `&width=${width}&height=${height}`;
+      }
+      const res = await fetch(url);
       if (!res.ok) {
         addLog('레벨 정보 조회 실패', 'system');
         return;
@@ -333,18 +361,19 @@
       applyLevelData(data);
     } catch (e: any) {
       addLog(`서버 로드 오류: ${e.message}`, 'system');
+    } finally {
+      isGeneratingLevel = false;
     }
   }
 
   async function loadNewPuzzleByDifficulty() {
-    isSyncingSettings = true;
+    isGeneratingLevel = true;
     addLog(`[새 게임 생성 요청] 난이도: ${selectedDifficulty}, 크기: ${minSize}~${maxSize}`, 'system');
 
     try {
       const res = await fetch(`/api/level?difficulty=${encodeURIComponent(selectedDifficulty)}&minSize=${minSize}&maxSize=${maxSize}`);
       if (!res.ok) {
         addLog('새로운 퍼즐 생성에 실패했습니다.', 'system');
-        isSyncingSettings = false;
         return;
       }
       const data = await res.json();
@@ -353,7 +382,7 @@
     } catch (e: any) {
       addLog(`서버 생성 요청 오류: ${e.message}`, 'system');
     } finally {
-      isSyncingSettings = false;
+      isGeneratingLevel = false;
     }
   }
 
@@ -1538,7 +1567,7 @@
   <div class="dashboard">
     <!-- Main Board -->
     <section class="card board-card">
-      {#if level && !isSyncingSettings}
+      {#if level && !isGeneratingLevel}
         <div class="stats-row">
           <div class="stat-box">
             <span class="label">난이도</span>
@@ -1672,8 +1701,8 @@
               </select>
             </div>
           </div>
-          <button onclick={loadNewPuzzleByDifficulty} class="primary" disabled={isReplaying || isSyncingSettings} style="margin-top: 0.4rem; padding: 0.7rem;">
-            {#if isSyncingSettings}생성 중...{:else}새 게임 생성{/if}
+          <button onclick={loadNewPuzzleByDifficulty} class="primary" disabled={isReplaying || isSyncingSettings || isGeneratingLevel} style="margin-top: 0.4rem; padding: 0.7rem;">
+            {#if isGeneratingLevel}생성 중...{:else}새 게임 생성{/if}
           </button>
         </div>
       </section>

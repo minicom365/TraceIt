@@ -23,3 +23,23 @@ export function getDifficultyFromNcdi(ncdi: number): DifficultyLevel {
   if (ncdi > 15) return 'Easy';
   return 'Very Easy';
 }
+
+export const DIFFICULTY_LEVEL_NUMBERS: Record<DifficultyLevel, number> = {
+  'Very Easy': 1,
+  'Easy': 2,
+  'Medium': 3,
+  'Hard': 4,
+  'Very Hard': 5
+};
+
+export function getDifficultyFromLevelNumber(levelNum: number): DifficultyLevel {
+  if (levelNum === 5) return 'Very Hard';
+  if (levelNum === 4) return 'Hard';
+  if (levelNum === 3) return 'Medium';
+  if (levelNum === 2) return 'Easy';
+  return 'Very Easy';
+}
+
+export function getLevelNumberFromDifficulty(difficulty: DifficultyLevel): number {
+  return DIFFICULTY_LEVEL_NUMBERS[difficulty] || 3;
+}
