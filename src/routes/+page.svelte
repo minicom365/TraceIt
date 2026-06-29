@@ -22,6 +22,13 @@
     getDifficultyLabel
   } from '$lib/shared/difficulty';
 
+  // 사용자 환경 설정 변수
+  let lineWidth = $state(0.3);
+  let colorTheme = $state('vivid');
+  let pathCutRule = $state('touch');
+  let isSyncingSettings = $state(false);
+  let isGeneratingLevel = $state(false);
+
   // --- 사용자 설정 테이블 (동적 연관 변수) ---
   // 경로 폭과 삽입(진입) 임계값들은 서로 강한 기하학적 연관관계를 가집니다.
   // --- 사용자 설정 테이블 (동적 연관 변수) ---
@@ -73,12 +80,23 @@
   let gameTimer = $state(0);
   let currentDragSessionId = 0;
   let isReplaying = $state(false);
+  let replayFrames = $state<any[]>([]);
+  let currentFrameIdx = $state(0);
+  let currentReplayTimeMs = $state(0);
+  let isReplayPaused = $state(false);
+  let isReplayFinished = $state(false);
+  let replaySpeedMode = $state<'fast' | 'realtime'>('fast');
+  let replayTimerId: any = null;
+  let replayAnimationId: any = null;
+  let lastTickTime = 0;
+  let originalPathsBackup: any = null;
   let timerInterval: any = null;
   let gameStartTime = $state(0);
   let lastMoveTime = $state(0);
   let packetLog = $state<any[]>([]);
   let debugLogs = $state<Array<{ text: string; type: string }>>([]);
   let showClearModal = $state(false);
+  let isGameCompleted = $state(false);
   let showSettingsModal = $state(false);
   let validationError = $state<string | null>(null);
   let boardSize = $state(5);
@@ -103,12 +121,53 @@
     playHistory
   );
 
-  // 사용자 환경 설정 변수
-  let lineWidth = $state(0.3);
-  let colorTheme = $state('vivid');
-  let pathCutRule = $state('touch');
-  let isSyncingSettings = $state(false);
-  let isGeneratingLevel = $state(false);
+  let completionMarks = $derived(
+    (() => {
+      if (replayFrames.length === 0) return [];
+      const marks: any[] = [];
+      const colorCompletedAt: Record<number, number> = {};
+      
+      for (let t = 0; t < replayFrames.length; t++) {
+        const frame = replayFrames[t];
+        endpoints.forEach((ep: any) => {
+          const cId = ep.colorId;
+          const path = frame.committedPaths[cId] || [];
+          const isCompleted = path.length >= 2 && (
+            (path[0] === ep.start && path[path.length - 1] === ep.end) ||
+            (path[0] === ep.end && path[path.length - 1] === ep.start)
+          );
+          if (isCompleted && colorCompletedAt[cId] === undefined) {
+            colorCompletedAt[cId] = t;
+          } else if (!isCompleted && colorCompletedAt[cId] !== undefined) {
+            delete colorCompletedAt[cId];
+          }
+        });
+      }
+      
+      const totalDur = replayFrames[replayFrames.length - 1]?.timestamp || 1;
+      
+      Object.entries(colorCompletedAt).forEach(([cIdStr, frameIdx]) => {
+        const cId = parseInt(cIdStr);
+        const ep = endpoints.find((e: any) => e.colorId === cId);
+        if (ep) {
+          const framePercent = replayFrames.length > 1 ? (frameIdx / (replayFrames.length - 1)) * 100 : 0;
+          const timestamp = replayFrames[frameIdx]?.timestamp || 0;
+          const timePercent = totalDur > 0 ? (timestamp / totalDur) * 100 : 0;
+          marks.push({
+            colorId: cId,
+            frameIdx,
+            timestamp,
+            framePercent,
+            timePercent,
+            color: ep.color,
+            colorName: ep.colorName || `색상 ${cId}`
+          });
+        }
+      });
+      return marks;
+    })()
+  );
+
 
   async function updateSettings() {
     isSyncingSettings = true;
@@ -348,6 +407,10 @@
   }
 
   async function loadLevelBySeed(seed: string, width?: number, height?: number) {
+    if (isGameCompleted) {
+      addLog('[오류] 퍼즐을 완료한 상태입니다. 새 퍼즐을 진행하려면 리셋 버튼을 먼저 눌러주세요.', 'system');
+      return;
+    }
     showClearModal = false;
     isGeneratingLevel = true;
     try {
@@ -370,6 +433,10 @@
   }
 
   async function loadNewPuzzleByDifficulty() {
+    if (isGameCompleted) {
+      addLog('[오류] 퍼즐을 완료한 상태입니다. 새 퍼즐을 진행하려면 리셋 버튼을 먼저 눌러주세요.', 'system');
+      return;
+    }
     showClearModal = false;
     isGeneratingLevel = true;
     addLog(`[새 게임 생성 요청] 난이도: ${selectedDifficulty}, 크기: ${minSize}~${maxSize}`, 'system');
@@ -468,7 +535,7 @@
     };
 
     const startDraw = (clientX: number, clientY: number) => {
-      if (isReplaying || !level) return;
+      if (isReplaying || isGameCompleted || !level) return;
       const idx = getCellIndex(clientX, clientY);
       if (idx === -1 || obstacles.includes(idx)) return;
 
@@ -990,8 +1057,20 @@
     localSimulatedPaths = null;
     failedPacketIdx = null;
     debugViewerValidationError = null;
+    
+    // 완성 이후 리셋은 시간과 타이머 상태를 초기화합니다.
+    if (isGameCompleted) {
+      gameTimer = 0;
+      hasStartedTimer = false;
+      if (timerInterval) {
+        clearInterval(timerInterval);
+        timerInterval = null;
+      }
+      isGameCompleted = false;
+    }
+    
     drawPaths();
-    addLog('[초기화] 현재 스테이지 그리기 상태 리셋 (경과시간 유지)', 'system');
+    addLog('[초기화] 현재 스테이지 그리기 상태 리셋', 'system');
   }
 
   function drawPaths() {
@@ -1317,6 +1396,7 @@
         serverSimulatedPaths = data.serverSimulatedPaths || null;
         addLog('[서버 검증 완료] 무결성 패킷 검증 성공!', 'success');
         showClearModal = true;
+        isGameCompleted = true;
         if (timerInterval) clearInterval(timerInterval);
         loadStats();
       } else {
@@ -1340,145 +1420,385 @@
     }
   }
 
-  async function playReplay() {
+  // [아키텍처 명세 4.3 - 리플레이 타임라인 및 제어] 드래그 패킷의 틱 및 델타 데이터를 역추적하고 인터섹션 연산을 모방하여 완전한 프레임 상태 목록을 사전 연산하며, 프레임 건너뛰기/탐색(Seek)의 무결성을 유지하기 위해 단순 상태 재생 대신 독립적 스냅샷 프레임 재생 기법을 채택했습니다.
+  function generateReplayFrames() {
+    if (!level) return [];
+    
+    const tempPaths: Record<number, number[]> = {};
+    endpoints.forEach((ep: any) => {
+      tempPaths[ep.colorId] = [];
+    });
+    
+    const frames: any[] = [];
+    
+    frames.push({
+      committedPaths: JSON.parse(JSON.stringify(tempPaths)),
+      activeColorId: null,
+      delay: 0,
+      timestamp: 0
+    });
+    
+    let cumulativeTime = 0;
+    
+    for (let packetIdx = 0; packetIdx < packetLog.length; packetIdx++) {
+      const packet = packetLog[packetIdx];
+      const prevPacket = packetIdx > 0 ? packetLog[packetIdx - 1] : null;
+      
+      let packetStartDelay = 180;
+      if (replaySpeedMode === 'realtime' && prevPacket) {
+        const prevMovesDuration = prevPacket.moves.reduce((sum: number, m: any) => sum + m.delta, 0);
+        const realTimeDiff = (packet.quotient - prevPacket.quotient) * 100 - prevMovesDuration;
+        packetStartDelay = Math.max(100, Math.min(realTimeDiff, 1000));
+      }
+      
+      const epForColor = endpoints.find((e: any) => e.colorId === packet.colorId);
+      if (!epForColor) continue;
+      
+      const isClickingEndpoint = epForColor && (epForColor.start === packet.startCell || epForColor.end === packet.startCell);
+      let existingPath = tempPaths[packet.colorId] || [];
+      let startIdxInPath = existingPath.indexOf(packet.startCell);
+      
+      let path: number[] = [];
+      const isSameSession = packetIdx > 0 && packetLog[packetIdx - 1].dragSessionId === packet.dragSessionId;
+      
+      if (isSameSession) {
+        path = [...existingPath];
+        if (path.length > 0 && path[path.length - 1] !== packet.startCell) {
+          const idx = path.indexOf(packet.startCell);
+          if (idx !== -1) {
+            path = path.slice(0, idx + 1);
+          }
+        }
+      } else {
+        if (existingPath.length > 0 && !isClickingEndpoint && startIdxInPath !== -1) {
+          const elemIdx = startIdxInPath;
+          const isStartEpAttached = existingPath[0] === epForColor.start || existingPath[0] === epForColor.end;
+          const isEndEpAttached = existingPath[existingPath.length - 1] === epForColor.start || existingPath[existingPath.length - 1] === epForColor.end;
+          if (isStartEpAttached && isEndEpAttached) {
+            const pathA = existingPath.slice(0, elemIdx + 1);
+            const pathB = existingPath.slice(elemIdx);
+            path = pathB.length > pathA.length ? [...pathB].reverse() : pathA;
+          } else {
+            path = isStartEpAttached ? existingPath.slice(0, elemIdx + 1) : [...existingPath.slice(elemIdx)].reverse();
+          }
+        } else {
+          path = [packet.startCell];
+        }
+      }
+      
+      tempPaths[packet.colorId] = [...path];
+      const engineLevel = getEngineLevel();
+      const afterIntersectionPaths = engineProcessIntersection(
+        JSON.parse(JSON.stringify(tempPaths)),
+        packet.colorId,
+        path,
+        engineLevel,
+        undefined,
+        pathCutRule
+      );
+      Object.assign(tempPaths, afterIntersectionPaths);
+      
+      cumulativeTime += packetStartDelay;
+      frames.push({
+        committedPaths: JSON.parse(JSON.stringify(tempPaths)),
+        activeColorId: packet.colorId,
+        delay: packetStartDelay,
+        timestamp: cumulativeTime
+      });
+      
+      let current = path[path.length - 1];
+      for (let moveIdx = 0; moveIdx < packet.moves.length; moveIdx++) {
+        const move = packet.moves[moveIdx];
+        const nextCell = getNextCell(current, move.direction);
+        if (nextCell === -1 || obstacles.includes(nextCell)) break;
+        
+        if (bridges.includes(current) && path.length >= 2) {
+          const entryDir = getDirection(path[path.length - 2], current);
+          if (entryDir !== move.direction) break;
+        }
+        
+        const existingIdx = path.indexOf(nextCell);
+        if (existingIdx !== -1) {
+          path = path.slice(0, existingIdx + 1);
+        } else {
+          path.push(nextCell);
+          const warp = warps.find((w: any) => w.cellA === nextCell || w.cellB === nextCell);
+          if (warp) {
+            const dest = warp.cellA === nextCell ? warp.cellB : warp.cellA;
+            path.push(dest);
+            current = dest;
+          } else {
+            current = nextCell;
+          }
+        }
+        
+        tempPaths[packet.colorId] = [...path];
+        const afterMoveIntersectionPaths = engineProcessIntersection(
+          JSON.parse(JSON.stringify(tempPaths)),
+          packet.colorId,
+          path,
+          engineLevel,
+          undefined,
+          pathCutRule
+        );
+        Object.assign(tempPaths, afterMoveIntersectionPaths);
+        
+        let moveDelay = 30;
+        if (replaySpeedMode === 'realtime') {
+          moveDelay = move.delta;
+        }
+        
+        cumulativeTime += moveDelay;
+        frames.push({
+          committedPaths: JSON.parse(JSON.stringify(tempPaths)),
+          activeColorId: packet.colorId,
+          delay: moveDelay,
+          timestamp: cumulativeTime
+        });
+        
+        current = path[path.length - 1];
+      }
+    }
+    
+    return frames;
+  }
+
+  // [아키텍처 명세 4.3 - 리얼타임 시계열 타임라인 제어] 리얼타임 모드에서의 시간축 동기화를 보장하기 위해 슬라이더의 범위를 전체 재생 밀리초(totalDuration)로 변경하고, 프레임 단위 보간 대신 requestAnimationFrame 기반의 고정밀 클럭 연산으로 프레임을 인덱싱하도록 설계했습니다.
+  let totalDuration = $derived(replayFrames.length > 0 ? replayFrames[replayFrames.length - 1].timestamp : 0);
+
+  function getFrameIdxAtTimestamp(ms: number): number {
+    if (replayFrames.length === 0) return 0;
+    let idx = 0;
+    for (let i = 0; i < replayFrames.length; i++) {
+      if (replayFrames[i].timestamp <= ms) {
+        idx = i;
+      } else {
+        break;
+      }
+    }
+    return idx;
+  }
+
+  function tickRealtime() {
+    if (isReplayPaused || !isReplaying) return;
+    const now = performance.now();
+    const elapsed = now - lastTickTime;
+    lastTickTime = now;
+    
+    currentReplayTimeMs += elapsed;
+    const totalDur = totalDuration;
+    
+    if (currentReplayTimeMs >= totalDur) {
+      currentReplayTimeMs = totalDur;
+      isReplayPaused = true;
+      isReplayFinished = true;
+      currentFrameIdx = replayFrames.length - 1;
+      const frame = replayFrames[currentFrameIdx];
+      committedPaths = JSON.parse(JSON.stringify(frame.committedPaths));
+      drawPaths();
+      addLog('[리플레이 완료] 궤적 재생이 완료되었습니다.', 'success');
+      return;
+    }
+    
+    const newIdx = getFrameIdxAtTimestamp(currentReplayTimeMs);
+    if (newIdx !== currentFrameIdx) {
+      currentFrameIdx = newIdx;
+      const frame = replayFrames[currentFrameIdx];
+      committedPaths = JSON.parse(JSON.stringify(frame.committedPaths));
+      drawPaths();
+    }
+    
+    replayAnimationId = requestAnimationFrame(tickRealtime);
+  }
+
+  function runFastReplayLoop() {
+    if (replayTimerId) {
+      clearTimeout(replayTimerId);
+      replayTimerId = null;
+    }
+    
+    if (currentFrameIdx >= replayFrames.length) {
+      isReplayPaused = true;
+      isReplayFinished = true;
+      addLog('[리플레이 완료] 궤적 재생이 완료되었습니다.', 'success');
+      return;
+    }
+    
+    if (isReplayPaused) return;
+    
+    const frame = replayFrames[currentFrameIdx];
+    committedPaths = JSON.parse(JSON.stringify(frame.committedPaths));
+    drawPaths();
+    currentReplayTimeMs = frame.timestamp;
+    
+    const nextFrame = replayFrames[currentFrameIdx + 1];
+    const delay = nextFrame ? nextFrame.delay : 100;
+    
+    replayTimerId = setTimeout(() => {
+      currentFrameIdx++;
+      runFastReplayLoop();
+    }, delay);
+  }
+
+  function playReplay() {
     if (packetLog.length === 0 || !level) {
       addLog('[오류] 재생할 패킷 로그가 없습니다.', 'system');
       return;
     }
 
+    addLog('[리플레이] 궤적 재생을 시작합니다...', 'system');
+    
+    originalPathsBackup = JSON.parse(JSON.stringify(committedPaths));
+    
     isReplaying = true;
-    addLog('[리플레이] 궤적 재생을 수행합니다...', 'system');
+    isReplayPaused = false;
+    isReplayFinished = false;
+    currentFrameIdx = 0;
+    currentReplayTimeMs = 0;
+    
+    replayFrames = generateReplayFrames();
+    
+    if (replaySpeedMode === 'realtime') {
+      lastTickTime = performance.now();
+      if (replayAnimationId) cancelAnimationFrame(replayAnimationId);
+      replayAnimationId = requestAnimationFrame(tickRealtime);
+    } else {
+      runFastReplayLoop();
+    }
+  }
 
-    // 재생을 위해 기존 궤적 전부 초기화
-    endpoints.forEach((ep: any) => {
-      committedPaths[ep.colorId] = [];
-    });
-    drawPaths();
-
-    let packetIdx = 0;
-    let historyIdx = 0;
-    let activeColor: number | null = null;
-    let currentHistory: number[][] = [];
-
-    function step() {
-      if (packetIdx >= packetLog.length) {
-        isReplaying = false;
-        drawPaths();
-        addLog('[리플레이 완료] 궤적 재생이 완료되었습니다.', 'success');
-        return;
+  function toggleReplayPause() {
+    isReplayPaused = !isReplayPaused;
+    if (!isReplayPaused) {
+      if (isReplayFinished) {
+        isReplayFinished = false;
+        currentFrameIdx = 0;
+        currentReplayTimeMs = 0;
       }
-
-      const packet = packetLog[packetIdx];
-      
-      // 해당 패킷의 타겟 색상 식별
-      if (historyIdx === 0) {
-        let ep = endpoints.find((e: any) => e.start === packet.startCell || e.end === packet.startCell);
-        if (ep) {
-          activeColor = ep.colorId;
-        } else {
-          for (const [cIdStr, existingPath] of Object.entries(committedPaths)) {
-            if (existingPath.indexOf(packet.startCell) !== -1) {
-              activeColor = parseInt(cIdStr);
-              break;
-            }
-          }
-        }
-
-        if (activeColor === null) {
-          packetIdx++;
-          setTimeout(step, 50);
-          return;
-        }
-
-        // Process the moves dynamically to match traceEngine behavior
-        let virtualHistory: number[][] = [];
-        
-        const epForColor = endpoints.find((e: any) => e.colorId === packet.colorId);
-        const isClickingEndpoint = epForColor && (epForColor.start === packet.startCell || epForColor.end === packet.startCell);
-        let existingPath = committedPaths[packet.colorId] || [];
-        let startIdxInPath = existingPath.indexOf(packet.startCell);
-        
-        let path: number[] = [];
-        const isSameSession = packetIdx > 0 && packetLog[packetIdx - 1].dragSessionId === packet.dragSessionId;
-        
-        if (isSameSession) {
-          path = [...existingPath];
-          if (path.length > 0 && path[path.length - 1] !== packet.startCell) {
-            const idx = path.indexOf(packet.startCell);
-            if (idx !== -1) {
-              path = path.slice(0, idx + 1);
-            }
-          }
-        } else {
-          if (existingPath.length > 0 && !isClickingEndpoint && startIdxInPath !== -1) {
-            const elemIdx = startIdxInPath;
-            const isStartEpAttached = existingPath[0] === epForColor.start || existingPath[0] === epForColor.end;
-            const isEndEpAttached = existingPath[existingPath.length - 1] === epForColor.start || existingPath[existingPath.length - 1] === epForColor.end;
-            if (isStartEpAttached && isEndEpAttached) {
-              const pathA = existingPath.slice(0, elemIdx + 1);
-              const pathB = existingPath.slice(elemIdx);
-              path = pathB.length > pathA.length ? [...pathB].reverse() : pathA;
-            } else {
-              path = isStartEpAttached ? existingPath.slice(0, elemIdx + 1) : [...existingPath.slice(elemIdx)].reverse();
-            }
-          } else {
-            path = [packet.startCell];
-          }
-        }
-
-        let current = path[path.length - 1];
-        virtualHistory.push([...path]);
-        
-        for (const move of packet.moves) {
-          const nextCell = getNextCell(current, move.direction);
-          if (nextCell === -1 || obstacles.includes(nextCell)) break;
-          
-          if (bridges.includes(current) && path.length >= 2) {
-            const entryDir = getDirection(path[path.length - 2], current);
-            if (entryDir !== move.direction) break;
-          }
-          
-          const existingIdx = path.indexOf(nextCell);
-          if (existingIdx !== -1) {
-            path = path.slice(0, existingIdx + 1);
-          } else {
-            path.push(nextCell);
-            const warp = warps.find((w: any) => w.cellA === nextCell || w.cellB === nextCell);
-            if (warp) {
-              const dest = warp.cellA === nextCell ? warp.cellB : warp.cellA;
-              path.push(dest);
-              current = dest;
-              virtualHistory.push([...path]);
-              continue;
-            }
-          }
-          current = nextCell;
-          virtualHistory.push([...path]);
-        }
-        
-        currentHistory = virtualHistory;
-      }
-
-      if (activeColor !== null && historyIdx < currentHistory.length) {
-        const framePath = currentHistory[historyIdx];
-        committedPaths[activeColor] = [...framePath];
-
-        const engineLevel = getEngineLevel();
-        committedPaths = engineProcessIntersection(committedPaths, activeColor, framePath, engineLevel, undefined, pathCutRule);
-
-        drawPaths();
-        historyIdx++;
-        setTimeout(step, 30); // 드래그 궤적 틱 30ms 간격으로 매우 유려하게 재생
+      if (replaySpeedMode === 'realtime') {
+        lastTickTime = performance.now();
+        if (replayAnimationId) cancelAnimationFrame(replayAnimationId);
+        replayAnimationId = requestAnimationFrame(tickRealtime);
       } else {
-        // 현재 패킷 재생 완료 -> 다음 패킷으로 전환
-        packetIdx++;
-        historyIdx = 0;
-        activeColor = null;
-        currentHistory = [];
-        setTimeout(step, 180);
+        runFastReplayLoop();
+      }
+    } else {
+      if (replayTimerId) {
+        clearTimeout(replayTimerId);
+        replayTimerId = null;
+      }
+      if (replayAnimationId) {
+        cancelAnimationFrame(replayAnimationId);
+        replayAnimationId = null;
       }
     }
-    step();
+  }
+
+  function toggleReplaySpeedMode() {
+    if (replayTimerId) {
+      clearTimeout(replayTimerId);
+      replayTimerId = null;
+    }
+    if (replayAnimationId) {
+      cancelAnimationFrame(replayAnimationId);
+      replayAnimationId = null;
+    }
+    
+    const savedFrameIdx = currentFrameIdx;
+    
+    replaySpeedMode = replaySpeedMode === 'fast' ? 'realtime' : 'fast';
+    addLog(`[리플레이] 속도 모드를 ${replaySpeedMode === 'fast' ? '가속' : '실시간'}으로 전환합니다.`, 'system');
+    
+    replayFrames = generateReplayFrames();
+    
+    currentFrameIdx = Math.min(savedFrameIdx, replayFrames.length - 1);
+    currentReplayTimeMs = replayFrames[currentFrameIdx] ? replayFrames[currentFrameIdx].timestamp : 0;
+    
+    if (!isReplayPaused) {
+      if (replaySpeedMode === 'realtime') {
+        lastTickTime = performance.now();
+        replayAnimationId = requestAnimationFrame(tickRealtime);
+      } else {
+        runFastReplayLoop();
+      }
+    } else {
+      if (replayFrames[currentFrameIdx]) {
+        committedPaths = JSON.parse(JSON.stringify(replayFrames[currentFrameIdx].committedPaths));
+        drawPaths();
+      }
+    }
+  }
+
+  function seekReplayTime(timeMs: number) {
+    if (replayTimerId) {
+      clearTimeout(replayTimerId);
+      replayTimerId = null;
+    }
+    if (replayAnimationId) {
+      cancelAnimationFrame(replayAnimationId);
+      replayAnimationId = null;
+    }
+    
+    isReplayFinished = false;
+    currentReplayTimeMs = Math.max(0, Math.min(timeMs, totalDuration));
+    currentFrameIdx = getFrameIdxAtTimestamp(currentReplayTimeMs);
+    
+    const frame = replayFrames[currentFrameIdx];
+    if (frame) {
+      committedPaths = JSON.parse(JSON.stringify(frame.committedPaths));
+      drawPaths();
+    }
+    
+    if (!isReplayPaused) {
+      lastTickTime = performance.now();
+      replayAnimationId = requestAnimationFrame(tickRealtime);
+    }
+  }
+
+  function seekReplayFrame(frameIdx: number) {
+    if (replayTimerId) {
+      clearTimeout(replayTimerId);
+      replayTimerId = null;
+    }
+    if (replayAnimationId) {
+      cancelAnimationFrame(replayAnimationId);
+      replayAnimationId = null;
+    }
+    
+    isReplayFinished = false;
+    currentFrameIdx = Math.max(0, Math.min(frameIdx, replayFrames.length - 1));
+    const frame = replayFrames[currentFrameIdx];
+    if (frame) {
+      currentReplayTimeMs = frame.timestamp;
+      committedPaths = JSON.parse(JSON.stringify(frame.committedPaths));
+      drawPaths();
+    }
+    
+    if (!isReplayPaused) {
+      runFastReplayLoop();
+    }
+  }
+
+  function stopReplay(restore: boolean) {
+    if (replayTimerId) {
+      clearTimeout(replayTimerId);
+      replayTimerId = null;
+    }
+    if (replayAnimationId) {
+      cancelAnimationFrame(replayAnimationId);
+      replayAnimationId = null;
+    }
+    isReplaying = false;
+    isReplayPaused = false;
+    isReplayFinished = false;
+    if (restore && originalPathsBackup) {
+      committedPaths = JSON.parse(JSON.stringify(originalPathsBackup));
+    }
+    originalPathsBackup = null;
+    replayFrames = [];
+    currentFrameIdx = 0;
+    currentReplayTimeMs = 0;
+    drawPaths();
   }
 
   function formatTime(secs: number) {
@@ -1489,14 +1809,14 @@
 
   function handleCustomSeedSubmit(e: Event) {
     e.preventDefault();
-    if (isSyncingSettings || isReplaying) return;
+    if (isSyncingSettings || isReplaying || isGameCompleted) return;
     if (seedInput.trim()) {
       loadLevelBySeed(seedInput.trim());
     }
   }
 
   function generateRandomSeed() {
-    if (isSyncingSettings || isReplaying) return;
+    if (isSyncingSettings || isReplaying || isGameCompleted) return;
     const rand = Math.random().toString(36).substring(2, 10);
     loadLevelBySeed(rand);
   }
@@ -1613,7 +1933,7 @@
           </div>
         </div>
 
-        <div class="board-wrapper" style="max-width: 480px; width: 100%;">
+        <div class="board-wrapper" style="max-width: 480px; width: 100%; position: relative;">
           <div 
             bind:this={gridEl}
             class="board-grid" 
@@ -1640,32 +1960,145 @@
             {/each}
             <canvas bind:this={canvasEl} class="board-canvas"></canvas>
           </div>
+
+          {#if isReplayFinished}
+            <!-- Replay Completed Overlay -->
+            <!-- svelte-ignore a11y_click_events_have_key_events -->
+            <!-- svelte-ignore a11y_no_static_element_interactions -->
+            <div class="replay-finished-overlay" onclick={() => stopReplay(true)}>
+              <div class="overlay-content">
+                <span class="overlay-icon">🎬</span>
+                <h3>리플레이 재생 완료</h3>
+                <p>화면을 클릭하면 원래 게임으로 돌아갑니다.</p>
+              </div>
+            </div>
+          {/if}
         </div>
 
-        <div class="board-controls-row">
-          <button onclick={() => showSettingsModal = true} class="secondary" title="사용자 설정">
-            <svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
-              <path stroke-linecap="round" stroke-linejoin="round" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z"/>
-              <path stroke-linecap="round" stroke-linejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/>
-            </svg>
-            설정
-          </button>
-          <button onclick={undoAction} disabled={undoHistory.length === 0 || isReplaying}>
-            <svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M9 15L3 9m0 0l6-6M3 9h12a6 6 0 010 12h-3"/></svg>
-            뒤로가기
-          </button>
-          <button onclick={resetLevel} disabled={isReplaying}>
-            <svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M16.023 9.348h4.992v-.001M2.985 19.644v-4.992m0 0h4.992m-4.993 0l3.181 3.183a8.25 8.25 0 0013.803-3.7M4.031 9.865a8.25 8.25 0 0113.803-3.7l3.181 3.182m0-4.991v4.99"/></svg>
-            리셋
-          </button>
-          <button onclick={playReplay} class="primary" disabled={isReplaying || packetLog.length === 0}>
-            <svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
-              <path stroke-linecap="round" stroke-linejoin="round" d="M14.752 11.168l-3.197-2.132A1 1 0 0010 9.87v4.263a1 1 0 001.555.832l3.197-2.132a1 1 0 000-1.664z" />
-              <path stroke-linecap="round" stroke-linejoin="round" d="M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-            </svg>
-            리플레이
-          </button>
-        </div>
+        {#if isReplaying}
+          <!-- Replay Panel -->
+          <div class="replay-panel card">
+            <div class="replay-controls-row">
+              <button onclick={toggleReplayPause} class="secondary" title={isReplayPaused ? '재생' : '일시정지'}>
+                {#if isReplayPaused}
+                  <svg width="16" height="16" fill="currentColor" viewBox="0 0 24 24">
+                    <path d="M8 5v14l11-7z" />
+                  </svg>
+                {:else}
+                  <svg width="16" height="16" fill="currentColor" viewBox="0 0 24 24">
+                    <path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z" />
+                  </svg>
+                {/if}
+                <br />
+                {isReplayPaused ? '재생' : '일시정지'}
+              </button>
+              <button onclick={toggleReplaySpeedMode} class="secondary" class:speed-active={replaySpeedMode === 'fast'} title="속도 모드 토글">
+                {#if replaySpeedMode === 'fast'}
+                  <svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M13 10V3L4 14h7v7l9-11h-7z" fill="currentColor" />
+                  </svg>
+                {:else}
+                  <svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                    <circle cx="12" cy="12" r="9" />
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M12 7v5l3 3" />
+                  </svg>
+                {/if}
+                <br />
+                {replaySpeedMode === 'fast' ? '가속' : '리얼타임'}
+              </button>
+              <button onclick={() => stopReplay(true)} class="secondary" title="리플레이 종료">
+                <svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" />
+                </svg>
+                <br />
+                종료
+              </button>
+            </div>
+            
+            <div class="timeline-container">
+              <div class="timeline-info">
+                <span class="timeline-mode-badge">{replaySpeedMode === 'fast' ? '가속 모드 (30ms)' : '실시간 모드'}</span>
+                {#if replaySpeedMode === 'realtime'}
+                  <span class="timeline-progress">{(currentReplayTimeMs / 1000).toFixed(1)}초 / {(totalDuration / 1000).toFixed(1)}초</span>
+                {:else}
+                  <span class="timeline-progress">{currentFrameIdx + 1} / {replayFrames.length} 프레임</span>
+                {/if}
+              </div>
+              <div class="timeline-slider-wrapper">
+                {#if replaySpeedMode === 'realtime'}
+                  <!-- Real-time chronological timeline -->
+                  {#each completionMarks as mark}
+                    <div 
+                      class="completion-mark-indicator" 
+                      style="left: {mark.timePercent}%; background-color: {mark.color};"
+                      title="{mark.colorName} 연결 완료 시점 ({ (mark.timestamp / 1000).toFixed(1) }초)"
+                    ></div>
+                  {/each}
+                  <input 
+                    type="range" 
+                    min="0" 
+                    max={totalDuration} 
+                    value={currentReplayTimeMs} 
+                    oninput={(e) => seekReplayTime(parseInt(e.currentTarget.value))}
+                    class="timeline-slider"
+                    disabled={totalDuration <= 0}
+                  />
+                {:else}
+                  <!-- Fast frame-based timeline -->
+                  {#each completionMarks as mark}
+                    <div 
+                      class="completion-mark-indicator" 
+                      style="left: {mark.framePercent}%; background-color: {mark.color};"
+                      title="{mark.colorName} 연결 완료 시점 ({mark.frameIdx + 1}프레임)"
+                    ></div>
+                  {/each}
+                  <input 
+                    type="range" 
+                    min="0" 
+                    max={replayFrames.length - 1} 
+                    value={currentFrameIdx} 
+                    oninput={(e) => seekReplayFrame(parseInt(e.currentTarget.value))}
+                    class="timeline-slider"
+                    disabled={replayFrames.length <= 1}
+                  />
+                {/if}
+              </div>
+            </div>
+          </div>
+        {:else}
+          <div class="board-controls-row">
+            <button onclick={() => showSettingsModal = true} class="secondary" title="사용자 설정">
+              <svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z"/>
+                <path stroke-linecap="round" stroke-linejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/>
+              </svg>
+              <br />
+              설정
+            </button>
+            <button onclick={undoAction} disabled={undoHistory.length === 0 || isGameCompleted}>
+              <svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M9 15L3 9m0 0l6-6M3 9h12a6 6 0 010 12h-3"/>
+              </svg>
+              <br />
+              뒤로가기
+            </button>
+            <button onclick={resetLevel}>
+              <svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M16.023 9.348h4.992v-.001M2.985 19.644v-4.992m0 0h4.992m-4.993 0l3.181 3.183a8.25 8.25 0 0013.803-3.7M4.031 9.865a8.25 8.25 0 0113.803-3.7l3.181 3.182m0-4.991v4.99"/>
+              </svg>
+              <br />
+              리셋
+            </button>
+            <button onclick={playReplay} class="primary" disabled={packetLog.length === 0}>
+              <svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M14.752 11.168l-3.197-2.132A1 1 0 0010 9.87v4.263a1 1 0 001.555.832l3.197-2.132a1 1 0 000-1.664z" />
+                <path stroke-linecap="round" stroke-linejoin="round" d="M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+              </svg>
+              <br />
+              리플레이
+            </button>
+          </div>
+        {/if}
       {:else}
         <div class="loading-state">
           <p>맵 생성 중...</p>
@@ -1681,7 +2114,7 @@
         <div class="setting-form" style="display: flex; flex-direction: column; gap: 0.8rem; text-align: left;">
           <div class="setting-item">
             <label style="font-size: 0.85rem; color: var(--text-muted); margin-bottom: 0.3rem; display: block;">목표 난이도</label>
-            <select bind:value={selectedDifficulty} onchange={handleDifficultyChange} disabled={isReplaying || isSyncingSettings || isGeneratingLevel} style="width: 100%;">
+            <select bind:value={selectedDifficulty} onchange={handleDifficultyChange} disabled={isGameCompleted || isReplaying || isSyncingSettings || isGeneratingLevel} style="width: 100%;">
               {#each DIFFICULTY_LIST as d}
                 <option value={d.key}>{d.labelKo} / {d.labelEn} ({d.rangeDescription})</option>
               {/each}
@@ -1690,38 +2123,22 @@
           <div style="display: flex; gap: 0.5rem;">
             <div class="setting-item" style="flex: 1;">
               <label style="font-size: 0.85rem; color: var(--text-muted); margin-bottom: 0.3rem; display: block;">최소 크기</label>
-              <select bind:value={minSize} disabled={isReplaying || isSyncingSettings} style="width: 100%;">
-                <option value={5}>5 x 5</option>
-                <option value={6}>6 x 6</option>
-                <option value={7}>7 x 7</option>
-                <option value={8}>8 x 8</option>
-                <option value={9}>9 x 9</option>
-                <option value={10}>10 x 10</option>
-                <option value={11}>11 x 11</option>
-                <option value={12}>12 x 12</option>
-                <option value={13}>13 x 13</option>
-                <option value={14}>14 x 14</option>
-                <option value={15}>15 x 15</option>
+              <select bind:value={minSize} disabled={isGameCompleted || isReplaying || isSyncingSettings} style="width: 100%;">
+               {#each Array(11).keys() as i}
+                <option value={i + 5}>{i + 5} x {i + 5}</option>
+                {/each}
               </select>
             </div>
             <div class="setting-item" style="flex: 1;">
               <label style="font-size: 0.85rem; color: var(--text-muted); margin-bottom: 0.3rem; display: block;">최대 크기</label>
-              <select bind:value={maxSize} disabled={isReplaying || isSyncingSettings} style="width: 100%;">
-                <option value={5}>5 x 5</option>
-                <option value={6}>6 x 6</option>
-                <option value={7}>7 x 7</option>
-                <option value={8}>8 x 8</option>
-                <option value={9}>9 x 9</option>
-                <option value={10}>10 x 10</option>
-                <option value={11}>11 x 11</option>
-                <option value={12}>12 x 12</option>
-                <option value={13}>13 x 13</option>
-                <option value={14}>14 x 14</option>
-                <option value={15}>15 x 15</option>
+              <select bind:value={maxSize} disabled={isGameCompleted || isReplaying || isSyncingSettings} style="width: 100%;">
+               {#each Array(11).keys() as i}
+                <option value={i + 5}>{i + 5} x {i + 5}</option>
+                {/each}
               </select>
             </div>
           </div>
-          <button onclick={loadNewPuzzleByDifficulty} class="primary" disabled={isReplaying || isSyncingSettings || isGeneratingLevel} style="margin-top: 0.4rem; padding: 0.7rem;">
+          <button onclick={loadNewPuzzleByDifficulty} class="primary" disabled={isGameCompleted || isReplaying || isSyncingSettings || isGeneratingLevel} style="margin-top: 0.4rem; padding: 0.7rem;">
             {#if isGeneratingLevel}생성 중...{:else}새 게임 생성{/if}
           </button>
         </div>
@@ -1800,7 +2217,7 @@
                     {/if}
                   </div>
                 </div>
-                <button onclick={() => loadLevelBySeed(item.seed, item.width, item.height)} class="small secondary" style="padding: 0.25rem 0.5rem; font-size: 0.75rem;" disabled={isReplaying}>
+                <button onclick={() => loadLevelBySeed(item.seed, item.width, item.height)} class="small secondary" style="padding: 0.25rem 0.5rem; font-size: 0.75rem;" disabled={isGameCompleted || isReplaying}>
                   다시 풀기
                 </button>
               </div>
@@ -2265,15 +2682,13 @@
       gap: 0.4rem !important;
       flex-wrap: wrap !important;
     }
-    .board-controls-row button {
-      padding: 0.5rem 0.3rem !important;
-      font-size: 0.75rem !important;
-      gap: 0.2rem !important;
+    .board-controls-row button,
+    .replay-controls-row button {
+      flex-direction: column !important;
+      padding: 0.5rem 0.2rem !important;
+      font-size: 0.7rem !important;
+      gap: 0.15rem !important;
       min-width: 0 !important;
-    }
-    .board-controls-row button svg {
-      width: 13px !important;
-      height: 13px !important;
     }
     .logo-area h1 {
       font-size: 1.8rem !important;
@@ -2699,7 +3114,199 @@
 
   .board-controls-row button {
     flex: 1;
+    flex-direction: column;
     justify-content: center;
+    align-items: center;
+    gap: 0.25rem;
+    padding: 0.6rem 0.4rem;
+    font-size: 0.8rem;
+    line-height: 1.2;
+  }
+
+  .replay-panel {
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+    width: 100%;
+    max-width: 480px;
+    margin-top: 0.5rem;
+    padding: 0.8rem !important;
+    background: rgba(31, 41, 55, 0.45) !important;
+    border: 1px solid var(--border) !important;
+    border-radius: 16px;
+    box-shadow: 0 8px 32px 0 rgba(0, 0, 0, 0.37);
+    backdrop-filter: blur(8px);
+  }
+
+  .replay-controls-row {
+    display: flex;
+    gap: 0.5rem;
+    width: 100%;
+  }
+
+  .replay-controls-row button {
+    flex: 1;
+    flex-direction: column;
+    justify-content: center;
+    align-items: center;
+    gap: 0.2rem;
+    padding: 0.5rem 0.3rem;
+    font-size: 0.75rem;
+    line-height: 1.2;
+  }
+
+  .replay-controls-row button.speed-active {
+    background: rgba(245, 158, 11, 0.15) !important;
+    border-color: #f59e0b !important;
+    color: #fde047 !important;
+    box-shadow: 0 0 10px rgba(245, 158, 11, 0.4);
+  }
+
+  .timeline-container {
+    display: flex;
+    flex-direction: column;
+    gap: 0.4rem;
+    width: 100%;
+    padding: 0.2rem 0.4rem;
+  }
+
+  .timeline-info {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-size: 0.75rem;
+    color: #9ca3af;
+  }
+
+  .timeline-mode-badge {
+    background: rgba(255, 255, 255, 0.08);
+    padding: 0.15rem 0.4rem;
+    border-radius: 6px;
+    font-size: 0.7rem;
+    color: #e5e7eb;
+    font-weight: 500;
+  }
+
+  .timeline-progress {
+    font-family: monospace;
+  }
+
+  .timeline-slider-wrapper {
+    position: relative;
+    width: 100%;
+    height: 24px;
+    display: flex;
+    align-items: center;
+  }
+
+  .timeline-slider {
+    width: 100%;
+    height: 6px;
+    background: rgba(255, 255, 255, 0.15);
+    border-radius: 3px;
+    outline: none;
+    margin: 0;
+    -webkit-appearance: none;
+    appearance: none;
+    accent-color: var(--primary);
+    cursor: pointer;
+    position: relative;
+    z-index: 2;
+  }
+
+  .timeline-slider::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    appearance: none;
+    width: 14px;
+    height: 14px;
+    border-radius: 50%;
+    background: #ffffff;
+    box-shadow: 0 0 8px rgba(255, 255, 255, 0.8), 0 2px 4px rgba(0, 0, 0, 0.5);
+    cursor: pointer;
+    transition: transform 0.1s;
+  }
+
+  .timeline-slider::-webkit-slider-thumb:hover {
+    transform: scale(1.2);
+  }
+
+  .completion-mark-indicator {
+    position: absolute;
+    top: 50%;
+    transform: translate(-50%, -50%);
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    border: 1.5px solid #111827;
+    z-index: 3;
+    pointer-events: none;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.5);
+  }
+
+  .replay-finished-overlay {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 100%;
+    height: 100%;
+    background: rgba(17, 24, 39, 0.75);
+    backdrop-filter: blur(6px);
+    border-radius: 16px;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    z-index: 100;
+    cursor: pointer;
+    animation: fadeIn 0.3s ease-out;
+  }
+
+  @keyframes fadeIn {
+    from { opacity: 0; }
+    to { opacity: 1; }
+  }
+
+  .overlay-content {
+    text-align: center;
+    color: #f3f4f6;
+    padding: 1.5rem;
+    border-radius: 12px;
+    background: rgba(31, 41, 55, 0.9);
+    border: 1px solid var(--border);
+    box-shadow: 0 10px 25px rgba(0, 0, 0, 0.5);
+    max-width: 80%;
+    transform: translateY(0);
+    animation: slideUp 0.3s cubic-bezier(0.16, 1, 0.3, 1);
+  }
+
+  @keyframes slideUp {
+    from { transform: translateY(15px); opacity: 0; }
+    to { transform: translateY(0); opacity: 1; }
+  }
+
+  .overlay-icon {
+    font-size: 2.5rem;
+    display: block;
+    margin-bottom: 0.5rem;
+    animation: pulse 2s infinite;
+  }
+
+  @keyframes pulse {
+    0% { transform: scale(1); }
+    50% { transform: scale(1.1); }
+    100% { transform: scale(1); }
+  }
+
+  .overlay-content h3 {
+    margin: 0 0 0.5rem 0;
+    font-size: 1.2rem;
+    font-weight: 700;
+    color: #ffffff;
+  }
+
+  .overlay-content p {
+    margin: 0;
+    font-size: 0.85rem;
+    color: #9ca3af;
   }
 
   @media (max-width: 900px) {

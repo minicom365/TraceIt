@@ -15,9 +15,13 @@ export const GET: RequestHandler = async ({ url }) => {
       orderBy: { createdAt: 'desc' }
     });
 
-    // 1. 총 해결 수 (Total Cleared)
+    // 1. 총 해결 수 (Total Cleared) - 서로 다른 퍼즐의 수
     const clearedLogs = logs.filter(l => l.success);
-    const clearedCount = clearedLogs.length;
+    const uniqueClearedLevelIds = new Set(clearedLogs.map(l => l.levelId));
+    const clearedCount = uniqueClearedLevelIds.size;
+
+    // 서로 같은 진짜 총 해결수는 예약용으로 남겨둠
+    const realTotalClearedCount = clearedLogs.length;
 
     // 2. 총 미해결 수 (Total Unsolved)
     // - Unique level IDs played:
@@ -101,6 +105,7 @@ export const GET: RequestHandler = async ({ url }) => {
     return json({
       stats: {
         clearedCount,
+        realTotalClearedCount,
         unsolvedCount,
         avgOverrunPct: Number(avgOverrunPct.toFixed(1)),
         avgSecsPerCell: Number(avgSecsPerCell.toFixed(2))
