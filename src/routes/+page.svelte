@@ -788,12 +788,11 @@
       if (activeColorId !== null) {
         const ep = endpoints.find((e: any) => e.colorId === activeColorId);
         
-        // We allow committing incomplete paths as long as it has elements
-        if (draftPath.length >= 1) {
-          // 드래그 전후 경로의 동일 여부 판정
+        // We allow committing incomplete paths as long as it has elements (at least 2 for a valid line segment)
+        if (draftPath.length >= 2) {
+          // 드래그 전후 경로의 동일 여부 판정 (전체 컬러 범위 루프 돌며 체크)
           let isPathIdentical = true;
-          for (const colorIdStr of Object.keys(originalCommittedPaths)) {
-            const cId = parseInt(colorIdStr);
+          for (let cId = 1; cId <= endpoints.length; cId++) {
             const orig = originalCommittedPaths[cId] || [];
             const next = draftPaths[cId] || [];
             if (orig.length !== next.length || !orig.every((val, i) => val === next[i])) {
@@ -1234,7 +1233,9 @@
     const usableCells = level.width * level.height - obstacles.length;
     const filledSet = new Set<number>();
     for (const path of Object.values(committedPaths)) {
-      path.forEach(c => filledSet.add(c));
+      if (path && path.length >= 2) {
+        path.forEach(c => filledSet.add(c));
+      }
     }
     return `${Math.floor((filledSet.size / usableCells) * 100)}%`;
   }
