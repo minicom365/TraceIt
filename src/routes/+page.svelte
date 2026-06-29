@@ -2330,7 +2330,7 @@
   .board-wrapper {
     position: relative;
     background: #0b0f19;
-    border-radius: 20px;
+    border-radius: 5px;
     padding: 0px;
     box-shadow: inset 0 4px 20px rgba(0, 0, 0, 0.8);
     touch-action: auto;
@@ -2705,6 +2705,18 @@
     .debug-details-grid {
       grid-template-columns: 1fr !important;
     }
+    .debug-viewer-header {
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 0.75rem !important;
+    }
+    .debug-viewer-header .actions-area {
+      width: 100%;
+    }
+    .debug-metadata-grid {
+      grid-template-columns: 1fr !important;
+      gap: 0.5rem !important;
+    }
   }
 
   /* Integrity Debug Viewer Styles */
@@ -2713,6 +2725,8 @@
     border: 1px solid rgba(234, 179, 8, 0.25);
     background: rgba(13, 17, 23, 0.95);
     box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5), inset 0 0 15px rgba(234, 179, 8, 0.05);
+    max-width: 100%;
+    box-sizing: border-box;
   }
 
   .debug-viewer-header {
@@ -2722,6 +2736,8 @@
     border-bottom: 1px solid rgba(255, 255, 255, 0.07);
     padding-bottom: 0.75rem;
     margin-bottom: 1rem;
+    gap: 1rem;
+    flex-wrap: wrap;
   }
 
   .debug-viewer-header .title-area {
@@ -2753,6 +2769,8 @@
   .debug-viewer-header .actions-area {
     display: flex;
     gap: 0.5rem;
+    flex-wrap: wrap;
+    align-items: center;
   }
 
   .debug-metadata-grid {
