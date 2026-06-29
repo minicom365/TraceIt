@@ -802,36 +802,29 @@
             }
           }
 
+          committedPaths = JSON.parse(JSON.stringify(draftPaths));
+
           if (isPathIdentical) {
-            committedPaths = JSON.parse(JSON.stringify(originalCommittedPaths));
-            draftPaths = JSON.parse(JSON.stringify(committedPaths));
-            if (currentDragStartPacketIdx !== -1) {
-              packetLog = packetLog.slice(0, currentDragStartPacketIdx);
-            }
-            if (undoHistory.length > 0) {
-              undoHistory = undoHistory.slice(0, undoHistory.length - 1);
-            }
-            addLog('경로 변화 없음: 시도횟수 유지 및 패킷 제외', 'system');
+            addLog('경로 변화 없음: 시도횟수 유지 (패킷로그 보존)', 'system');
           } else {
-            committedPaths = JSON.parse(JSON.stringify(draftPaths));
             dragSessionCount++;
             if (activeColorId !== lastMovedColorId) {
               moveCount++;
               lastMovedColorId = activeColorId;
             }
-            
-            const hasConnected = (
-              (draftPath[0] === ep.start && draftPath[draftPath.length - 1] === ep.end) ||
-              (draftPath[0] === ep.end && draftPath[draftPath.length - 1] === ep.start)
-            );
+          }
+          
+          const hasConnected = (
+            (draftPath[0] === ep.start && draftPath[draftPath.length - 1] === ep.end) ||
+            (draftPath[0] === ep.end && draftPath[draftPath.length - 1] === ep.start)
+          );
 
-            if (hasConnected) {
-              const latestPacket = packetLog[packetLog.length - 1];
-              addLog(`[패킷] Header [${latestPacket?.quotient}, ${latestPacket?.startCell}], Moves: ${latestPacket?.moves.length}개`, 'packet');
-              addLog(`색상 ${activeColorId} 연결 완료!`, 'success');
-            } else {
-              addLog(`색상 ${activeColorId} 미완성 경로 저장`, 'system');
-            }
+          if (hasConnected) {
+            const latestPacket = packetLog[packetLog.length - 1];
+            addLog(`[패킷] Header [${latestPacket?.quotient}, ${latestPacket?.startCell}], Moves: ${latestPacket?.moves.length}개`, 'packet');
+            addLog(`색상 ${activeColorId} 연결 완료!`, 'success');
+          } else {
+            addLog(`색상 ${activeColorId} 미완성 경로 저장`, 'system');
           }
         } else {
           draftPaths = engineRollbackPath(committedPaths, activeColorId);
