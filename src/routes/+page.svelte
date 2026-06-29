@@ -348,6 +348,7 @@
   }
 
   async function loadLevelBySeed(seed: string, width?: number, height?: number) {
+    showClearModal = false;
     isGeneratingLevel = true;
     try {
       let url = `/api/level?seed=${encodeURIComponent(seed)}`;
@@ -369,6 +370,7 @@
   }
 
   async function loadNewPuzzleByDifficulty() {
+    showClearModal = false;
     isGeneratingLevel = true;
     addLog(`[새 게임 생성 요청] 난이도: ${selectedDifficulty}, 크기: ${minSize}~${maxSize}`, 'system');
 
@@ -788,24 +790,48 @@
         
         // We allow committing incomplete paths as long as it has elements
         if (draftPath.length >= 1) {
-          committedPaths = JSON.parse(JSON.stringify(draftPaths));
-          dragSessionCount++;
-          if (activeColorId !== lastMovedColorId) {
-            moveCount++;
-            lastMovedColorId = activeColorId;
+          // 드래그 전후 경로의 동일 여부 판정
+          let isPathIdentical = true;
+          for (const colorIdStr of Object.keys(originalCommittedPaths)) {
+            const cId = parseInt(colorIdStr);
+            const orig = originalCommittedPaths[cId] || [];
+            const next = draftPaths[cId] || [];
+            if (orig.length !== next.length || !orig.every((val, i) => val === next[i])) {
+              isPathIdentical = false;
+              break;
+            }
           }
-          
-          const hasConnected = (
-            (draftPath[0] === ep.start && draftPath[draftPath.length - 1] === ep.end) ||
-            (draftPath[0] === ep.end && draftPath[draftPath.length - 1] === ep.start)
-          );
 
-          if (hasConnected) {
-            const latestPacket = packetLog[packetLog.length - 1];
-            addLog(`[패킷] Header [${latestPacket?.quotient}, ${latestPacket?.startCell}], Moves: ${latestPacket?.moves.length}개`, 'packet');
-            addLog(`색상 ${activeColorId} 연결 완료!`, 'success');
+          if (isPathIdentical) {
+            committedPaths = JSON.parse(JSON.stringify(originalCommittedPaths));
+            draftPaths = JSON.parse(JSON.stringify(committedPaths));
+            if (currentDragStartPacketIdx !== -1) {
+              packetLog = packetLog.slice(0, currentDragStartPacketIdx);
+            }
+            if (undoHistory.length > 0) {
+              undoHistory = undoHistory.slice(0, undoHistory.length - 1);
+            }
+            addLog('경로 변화 없음: 시도횟수 유지 및 패킷 제외', 'system');
           } else {
-            addLog(`색상 ${activeColorId} 미완성 경로 저장`, 'system');
+            committedPaths = JSON.parse(JSON.stringify(draftPaths));
+            dragSessionCount++;
+            if (activeColorId !== lastMovedColorId) {
+              moveCount++;
+              lastMovedColorId = activeColorId;
+            }
+            
+            const hasConnected = (
+              (draftPath[0] === ep.start && draftPath[draftPath.length - 1] === ep.end) ||
+              (draftPath[0] === ep.end && draftPath[draftPath.length - 1] === ep.start)
+            );
+
+            if (hasConnected) {
+              const latestPacket = packetLog[packetLog.length - 1];
+              addLog(`[패킷] Header [${latestPacket?.quotient}, ${latestPacket?.startCell}], Moves: ${latestPacket?.moves.length}개`, 'packet');
+              addLog(`색상 ${activeColorId} 연결 완료!`, 'success');
+            } else {
+              addLog(`색상 ${activeColorId} 미완성 경로 저장`, 'system');
+            }
           }
         } else {
           draftPaths = engineRollbackPath(committedPaths, activeColorId);
