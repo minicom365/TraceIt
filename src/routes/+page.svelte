@@ -14,6 +14,7 @@
     type EngineLevel
   } from '$lib/shared/traceEngine';
   import { getProceduralColor } from '$lib/shared/color';
+  import Spinner from '$lib/components/Spinner.svelte';
   import { 
     type DifficultyLevel,
     getDifficultyFromLevelNumber,
@@ -346,6 +347,7 @@
     showClearModal = false;
     currentSeed = data.seed;
     seedInput = data.seed;
+    isGameCompleted = false;
 
     // URL 동기화 (난이도를 숫자로 변환하여 쿼리에 세팅)
     if (typeof window !== 'undefined') {
@@ -407,10 +409,6 @@
   }
 
   async function loadLevelBySeed(seed: string, width?: number, height?: number) {
-    if (isGameCompleted) {
-      addLog('[오류] 퍼즐을 완료한 상태입니다. 새 퍼즐을 진행하려면 리셋 버튼을 먼저 눌러주세요.', 'system');
-      return;
-    }
     showClearModal = false;
     isGeneratingLevel = true;
     try {
@@ -433,10 +431,6 @@
   }
 
   async function loadNewPuzzleByDifficulty() {
-    if (isGameCompleted) {
-      addLog('[오류] 퍼즐을 완료한 상태입니다. 새 퍼즐을 진행하려면 리셋 버튼을 먼저 눌러주세요.', 'system');
-      return;
-    }
     showClearModal = false;
     isGeneratingLevel = true;
     addLog(`[새 게임 생성 요청] 난이도: ${selectedDifficulty}, 크기: ${minSize}~${maxSize}`, 'system');
@@ -2100,8 +2094,9 @@
           </div>
         {/if}
       {:else}
-        <div class="loading-state">
-          <p>맵 생성 중...</p>
+        <div class="loading-state" style="display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1.5rem; padding: 4rem 2rem;">
+          <Spinner size={100} showGrid={true} />
+          <p style="color: var(--text-muted); font-size: 0.95rem; font-weight: 300;">새로운 퍼즐 맵을 생성하고 있습니다...</p>
         </div>
       {/if}
     </section>
@@ -2494,8 +2489,8 @@
 
   {#if isSyncingSettings}
     <div class="sync-spinner-overlay" role="none">
-      <div class="spinner"></div>
-      <p>설정 동기화 중...</p>
+      <Spinner size={120} showGrid={true} />
+      <p style="margin-top: 1.5rem; font-size: 1.05rem; font-weight: 300; color: rgba(255,255,255,0.9);">설정 동기화 중...</p>
     </div>
   {/if}
 </main>

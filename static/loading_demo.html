@@ -1,0 +1,872 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>TraceIt - 로딩 애니메이션 후보군 데모</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;600;800&family=Noto+Sans+KR:wght@300;400;700&display=swap" rel="stylesheet">
+  <style>
+    /* 1. 디자인 시스템 토큰 및 프리미엄 테마 설정 */
+    :root {
+      --bg-primary: #080B11;
+      --bg-secondary: #111622;
+      --border-color: #1E293B;
+      --text-primary: #F8FAFC;
+      --text-secondary: #94A3B8;
+      --accent-glow: rgba(255, 255, 255, 0.15);
+      --font-outfit: 'Outfit', 'Noto Sans KR', sans-serif;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      background-color: var(--bg-primary);
+      color: var(--text-primary);
+      font-family: var(--font-outfit);
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      padding: 3rem 1.5rem;
+      overflow-x: hidden;
+    }
+
+    header {
+      text-align: center;
+      margin-bottom: 3.5rem;
+      max-width: 800px;
+    }
+
+    h1 {
+      font-size: 2.5rem;
+      font-weight: 800;
+      letter-spacing: -0.03em;
+      margin-bottom: 0.75rem;
+      background: linear-gradient(135deg, #FFFFFF 0%, #94A3B8 100%);
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+    }
+
+    .subtitle {
+      font-size: 1.05rem;
+      color: var(--text-secondary);
+      font-weight: 300;
+      line-height: 1.6;
+    }
+
+    /* 2. 데모 컨테이너 레이아웃 (2x2 그리드) */
+    .grid-container {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 2.5rem;
+      max-width: 1100px;
+      width: 100%;
+    }
+
+    @media (max-width: 768px) {
+      .grid-container {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    /* 3. 개별 후보 카드 스타일 */
+    .card {
+      background: var(--bg-secondary);
+      border: 1px solid var(--border-color);
+      border-radius: 20px;
+      padding: 2.5rem;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      position: relative;
+      overflow: hidden;
+      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.3);
+      transition: border-color 0.3s ease, box-shadow 0.3s ease;
+    }
+
+    .card:hover {
+      border-color: rgba(255, 255, 255, 0.3);
+      box-shadow: 0 15px 40px rgba(255, 255, 255, 0.03);
+    }
+
+    .card-title {
+      font-size: 1.25rem;
+      font-weight: 600;
+      margin-bottom: 0.5rem;
+      letter-spacing: -0.01em;
+    }
+
+    .card-desc {
+      font-size: 0.875rem;
+      color: var(--text-secondary);
+      text-align: center;
+      margin-bottom: 2rem;
+      font-weight: 300;
+      height: 40px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    /* 4. 퍼즐 보드 공통 컨테이너 */
+    .board-container {
+      position: relative;
+      width: 240px;
+      height: 240px;
+      background-color: rgba(0, 0, 0, 0.4);
+      border-radius: 12px;
+      border: 1.5px solid var(--border-color);
+      box-shadow: inset 0 0 20px rgba(0, 0, 0, 0.6);
+      margin-bottom: 1.5rem;
+    }
+
+    /* 배경 격자선 그리기 */
+    .board-grid-overlay {
+      position: absolute;
+      top: 0;
+      left: 0;
+      width: 100%;
+      height: 100%;
+      display: grid;
+      grid-template-columns: repeat(6, 1fr);
+      grid-template-rows: repeat(6, 1fr);
+      pointer-events: none;
+    }
+
+    .grid-cell {
+      border-right: 1px solid rgba(255, 255, 255, 0.03);
+      border-bottom: 1px solid rgba(255, 255, 255, 0.03);
+    }
+
+    .grid-cell:nth-child(6n) {
+      border-right: none;
+    }
+
+    .grid-cell:nth-child(n+31) {
+      border-bottom: none;
+    }
+
+    /* SVG 캔버스 공통 */
+    .board-svg {
+      position: absolute;
+      top: 0;
+      left: 0;
+      width: 100%;
+      height: 100%;
+    }
+
+    /* ----------------------------------------------------
+       후보 1: Sequential Flow (순차적 연결형)
+       설명: 하나의 경로가 완성되면 순차적으로 다음 경로가 스르륵 그려지는 방식.
+    ---------------------------------------------------- */
+    #svg-cand1 .puzzle-path {
+      stroke: #FFFFFF;
+      stroke-width: 8;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+      fill: none;
+      filter: drop-shadow(0px 0px 4px rgba(255, 255, 255, 0.4));
+      opacity: 0;
+    }
+
+    #svg-cand1 .puzzle-dot {
+      fill: #FFFFFF;
+      opacity: 0.2;
+      transition: opacity 0.3s ease, transform 0.3s ease;
+    }
+
+    #svg-cand1 .puzzle-dot.active {
+      opacity: 1;
+      transform: scale(1.2);
+    }
+
+    /* ----------------------------------------------------
+       후보 2: Simultaneous Pulse (동시 양방향 연동)
+       설명: 모든 노선이 동시에 시작하여 가운데로 뻗어나가며 싱크로율을 맞춥니다.
+    ---------------------------------------------------- */
+    #svg-cand2 .puzzle-path {
+      stroke: #FFFFFF;
+      stroke-width: 8;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+      fill: none;
+      filter: drop-shadow(0px 0px 4px rgba(255, 255, 255, 0.4));
+    }
+
+    #svg-cand2 .puzzle-dot {
+      fill: #FFFFFF;
+    }
+
+    /* ----------------------------------------------------
+       후보 3: Matrix Scan Solver (매트릭스 스캔 방식)
+       설명: 가로 레이저가 스캔하며 숨겨진 백색 노선들이 밝아지는 연출
+    ---------------------------------------------------- */
+    #svg-cand3 .puzzle-path {
+      stroke: rgba(255, 255, 255, 0.95);
+      stroke-width: 8;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+      fill: none;
+      filter: drop-shadow(0px 0px 6px rgba(255, 255, 255, 0.6));
+    }
+
+    #svg-cand3 .puzzle-dot {
+      fill: #FFFFFF;
+      filter: drop-shadow(0px 0px 3px rgba(255, 255, 255, 0.8));
+    }
+
+    .scanner-line {
+      position: absolute;
+      left: 0;
+      width: 100%;
+      height: 4px;
+      background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.8), transparent);
+      box-shadow: 0 0 12px rgba(255, 255, 255, 0.9);
+      pointer-events: none;
+      animation: scan 2.5s infinite linear;
+    }
+
+    @keyframes scan {
+      0% { top: 0%; opacity: 0; }
+      5% { opacity: 1; }
+      95% { opacity: 1; }
+      100% { top: 100%; opacity: 0; }
+    }
+
+    /* ----------------------------------------------------
+       후보 4: Circuit Spark (스파크 유도 및 잔상형)
+       설명: 선두의 광점(Spark)이 앞서 달리고 그 자리를 실시간으로 백색 실선이 채웁니다.
+    ---------------------------------------------------- */
+    #svg-cand4 .puzzle-path {
+      stroke: rgba(255, 255, 255, 0.85);
+      stroke-width: 8;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+      fill: none;
+    }
+
+    #svg-cand4 .puzzle-dot {
+      fill: rgba(255, 255, 255, 0.4);
+    }
+
+    .spark-head {
+      fill: #FFFFFF;
+      filter: drop-shadow(0px 0px 8px #FFFFFF) drop-shadow(0px 0px 15px rgba(255,255,255,0.8));
+    }
+
+    /* 컨트롤 버튼 */
+    .controls {
+      margin-top: 3rem;
+      display: flex;
+      gap: 1.5rem;
+    }
+
+    .btn {
+      background: rgba(255, 255, 255, 0.05);
+      border: 1px solid var(--border-color);
+      color: var(--text-primary);
+      padding: 0.75rem 1.5rem;
+      border-radius: 30px;
+      cursor: pointer;
+      font-family: var(--font-outfit);
+      font-size: 0.9rem;
+      font-weight: 600;
+      transition: background 0.2s, border-color 0.2s, transform 0.1s;
+    }
+
+    .btn:hover {
+      background: rgba(255, 255, 255, 0.1);
+      border-color: rgba(255, 255, 255, 0.4);
+    }
+
+    .btn:active {
+      transform: scale(0.97);
+    }
+
+    .info-footer {
+      margin-top: 4rem;
+      font-size: 0.85rem;
+      color: var(--text-secondary);
+      text-align: center;
+      max-width: 600px;
+      line-height: 1.6;
+    }
+  </style>
+</head>
+<body>
+
+  <header>
+    <h1>TraceIt 로딩 애니메이션 후보군</h1>
+    <p class="subtitle">
+      6x6 격자판 내의 흰색 경로들이 자동으로 해결되는 모습을 형상화한 프리미엄 스피너 대용 애니메이션 설계안입니다.
+    </p>
+  </header>
+
+  <div class="grid-container">
+    <!-- 후보 1: 순차적 연결형 -->
+    <div class="card" id="card-cand1">
+      <h3 class="card-title">1. Sequential Flow</h3>
+      <p class="card-desc">경로가 완성 순서에 따라 차례로 이어져 유기적으로 풀려가는 전통적인 해결 연출</p>
+      <div class="board-container">
+        <!-- 6x6 그리드 오버레이 -->
+        <div class="board-grid-overlay">
+          <!-- JS에서 셀 36개를 동적 렌더링 -->
+        </div>
+        <svg id="svg-cand1" class="board-svg" viewBox="0 0 240 240"></svg>
+      </div>
+      <button class="btn btn-restart" onclick="restartCandidate1()">애니메이션 리플레이</button>
+    </div>
+
+    <!-- 후보 2: 동시 전방위 폭발형 -->
+    <div class="card" id="card-cand2">
+      <h3 class="card-title">2. Simultaneous Pulse</h3>
+      <p class="card-desc">모든 색상 노선이 동시에 시작 닷에서 끝 닷으로 뻗어 나가 단숨에 해결되는 강렬한 속도감</p>
+      <div class="board-container">
+        <div class="board-grid-overlay"></div>
+        <svg id="svg-cand2" class="board-svg" viewBox="0 0 240 240"></svg>
+      </div>
+      <button class="btn btn-restart" onclick="restartCandidate2()">애니메이션 리플레이</button>
+    </div>
+
+    <!-- 후보 3: 매트릭스 스캔 솔버 -->
+    <div class="card" id="card-cand3">
+      <h3 class="card-title">3. Matrix Scan Solver</h3>
+      <p class="card-desc">수직 하강하는 스캔 라인을 따라 격자의 미확정 회로들이 순차적으로 밝혀지는 SF 연출</p>
+      <div class="board-container">
+        <div class="board-grid-overlay"></div>
+        <div class="scanner-line"></div>
+        <svg id="svg-cand3" class="board-svg" viewBox="0 0 240 240"></svg>
+      </div>
+      <button class="btn btn-restart" onclick="restartCandidate3()">애니메이션 리플레이</button>
+    </div>
+
+    <!-- 후보 4: 회로 스파크 & 리드미컬 닷 -->
+    <div class="card" id="card-cand4">
+      <h3 class="card-title">4. Circuit Spark Flow</h3>
+      <p class="card-desc">선두의 밝은 에너지 구체가 유도선을 그리며 진행하고, 꼬리가 은은하게 뒤따르는 고속 패스 연출</p>
+      <div class="board-container">
+        <div class="board-grid-overlay"></div>
+        <svg id="svg-cand4" class="board-svg" viewBox="0 0 240 240"></svg>
+      </div>
+      <button class="btn btn-restart" onclick="restartCandidate4()">애니메이션 리플레이</button>
+    </div>
+  </div>
+
+  <div class="controls">
+    <button class="btn" style="background: rgba(255,255,255,0.15); border-color: #FFFFFF;" onclick="restartAll()">전체 후보 재시작</button>
+  </div>
+
+  <footer class="info-footer">
+    <p>본 데모는 6x6 보드 좌표계(셀 중심 간격 40px)를 정밀 매핑하여 제작되었습니다.</p>
+    <p style="margin-top: 0.5rem; opacity: 0.7;">각 애니메이션 후보는 CSS SVG 애니메이션 및 JS RequestAnimationFrame 방식을 혼합하여 렌더링 부하를 최소화하도록 설계되었습니다.</p>
+  </footer>
+
+  <script>
+    // ----------------------------------------------------
+    // 6x6 예제 퍼즐 맵 데이터 설정 (실제 물리 좌표에 매핑)
+    // ----------------------------------------------------
+    const CELL_SIZE = 40;
+    const HALF_CELL = 20;
+
+    // 0-based col, row 좌표를 SVG 픽셀 좌표로 변환
+    function getCoords(col, row) {
+      return {
+        x: col * CELL_SIZE + HALF_CELL,
+        y: row * CELL_SIZE + HALF_CELL
+      };
+    }
+
+    // 6x6 보드 완벽 해결 상태의 경로 목록 (백색 계열 색조 변화로 풍부함 제공)
+    const boardPaths = [
+      {
+        id: 1,
+        color: '#FFFFFF', // 순백색
+        cells: [[0,0], [0,1], [1,1], [1,0]],
+        glow: 'rgba(255, 255, 255, 0.4)'
+      },
+      {
+        id: 2,
+        color: '#E2E8F0', // 아주 밝은 회색
+        cells: [[0,2], [1,2], [2,2], [2,1], [2,0], [3,0], [4,0], [5,0]],
+        glow: 'rgba(226, 232, 240, 0.3)'
+      },
+      {
+        id: 3,
+        color: '#CBD5E1', // 미디엄 라이트 회색
+        cells: [[0,3], [0,4], [0,5], [1,5], [1,4], [1,3]],
+        glow: 'rgba(203, 213, 225, 0.3)'
+      },
+      {
+        id: 4,
+        color: '#94A3B8', // 세련된 메탈릭 그레이
+        cells: [[2,3], [3,3], [3,2], [3,1], [4,1], [4,2]],
+        glow: 'rgba(148, 163, 184, 0.3)'
+      },
+      {
+        id: 5,
+        color: '#F1F5F9', // 연한 실버 백색
+        cells: [[2,4], [2,5], [3,5], [3,4], [4,4], [4,5], [5,5], [5,4], [5,3], [4,3]],
+        glow: 'rgba(241, 245, 249, 0.4)'
+      },
+      {
+        id: 6,
+        color: '#F8FAF3', // 미색의 아이보리 계열 백색
+        cells: [[5,1], [5,2]],
+        glow: 'rgba(248, 250, 243, 0.4)'
+      }
+    ];
+
+    // SVG path의 'd' 속성 생성기
+    function generateSvgPathD(cells) {
+      let d = '';
+      cells.forEach((cell, idx) => {
+        const coords = getCoords(cell[0], cell[1]);
+        if (idx === 0) {
+          d += `M ${coords.x} ${coords.y}`;
+        } else {
+          d += ` L ${coords.x} ${coords.y}`;
+        }
+      });
+      return d;
+    }
+
+    // ----------------------------------------------------
+    // 초기화 및 그리드 레이아웃 동적 렌더링
+    // ----------------------------------------------------
+    document.querySelectorAll('.board-grid-overlay').forEach(overlay => {
+      overlay.innerHTML = '';
+      for (let i = 0; i < 36; i++) {
+        const cell = document.createElement('div');
+        cell.className = 'grid-cell';
+        overlay.appendChild(cell);
+      }
+    });
+
+    // ----------------------------------------------------
+    // 후보 1: Sequential Flow (순차적 드로잉) 구현
+    // ----------------------------------------------------
+    let cand1Timeouts = [];
+    function initCandidate1() {
+      const svg = document.getElementById('svg-cand1');
+      svg.innerHTML = '';
+
+      // 마커 정의 추가 (라인 끝점용 동적 점들)
+      boardPaths.forEach(p => {
+        const start = getCoords(p.cells[0][0], p.cells[0][1]);
+        const end = getCoords(p.cells[p.cells.length-1][0], p.cells[p.cells.length-1][1]);
+        
+        // 시작점 닷 생성
+        const sDot = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+        sDot.setAttribute('cx', start.x);
+        sDot.setAttribute('cy', start.y);
+        sDot.setAttribute('r', '7');
+        sDot.setAttribute('class', `puzzle-dot dot-s-${p.id}`);
+        sDot.style.fill = p.color;
+        svg.appendChild(sDot);
+
+        // 끝점 닷 생성
+        const eDot = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+        eDot.setAttribute('cx', end.x);
+        eDot.setAttribute('cy', end.y);
+        eDot.setAttribute('r', '7');
+        eDot.setAttribute('class', `puzzle-dot dot-e-${p.id}`);
+        eDot.style.fill = p.color;
+        svg.appendChild(eDot);
+
+        // 메인 경로 패스 생성
+        const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+        path.setAttribute('d', generateSvgPathD(p.cells));
+        path.setAttribute('class', `puzzle-path path-${p.id}`);
+        path.style.stroke = p.color;
+        path.style.filter = `drop-shadow(0px 0px 5px ${p.glow})`;
+        svg.appendChild(path);
+      });
+    }
+
+    function animateCandidate1() {
+      // 모든 타이머 클리어
+      cand1Timeouts.forEach(t => clearTimeout(t));
+      cand1Timeouts = [];
+
+      initCandidate1();
+
+      let delay = 300;
+
+      boardPaths.forEach((p, idx) => {
+        const pathEl = document.querySelector(`#svg-cand1 .path-${p.id}`);
+        const sDot = document.querySelector(`#svg-cand1 .dot-s-${p.id}`);
+        const eDot = document.querySelector(`#svg-cand1 .dot-e-${p.id}`);
+
+        if (!pathEl) return;
+
+        const pathLength = pathEl.getTotalLength();
+        pathEl.style.strokeDasharray = pathLength;
+        pathEl.style.strokeDashoffset = pathLength;
+        pathEl.style.opacity = 1;
+
+        // 시작 닷 활성화 타이머
+        let t1 = setTimeout(() => {
+          sDot.classList.add('active');
+        }, delay);
+        cand1Timeouts.push(t1);
+
+        // 선 드로잉 시작 타이머
+        let t2 = setTimeout(() => {
+          pathEl.style.transition = 'stroke-dashoffset 0.6s cubic-bezier(0.4, 0, 0.2, 1)';
+          pathEl.style.strokeDashoffset = '0';
+        }, delay + 150);
+        cand1Timeouts.push(t2);
+
+        // 끝 닷 활성화 타이머
+        let t3 = setTimeout(() => {
+          eDot.classList.add('active');
+        }, delay + 700);
+        cand1Timeouts.push(t3);
+
+        delay += 950;
+      });
+
+      // 루프 재시작 타이머
+      let tLoop = setTimeout(() => {
+        animateCandidate1();
+      }, delay + 1500);
+      cand1Timeouts.push(tLoop);
+    }
+
+    function restartCandidate1() {
+      animateCandidate1();
+    }
+
+    // ----------------------------------------------------
+    // 후보 2: Simultaneous Pulse (동시 전방위 드로잉) 구현
+    // ----------------------------------------------------
+    let cand2Timeouts = [];
+    function initCandidate2() {
+      const svg = document.getElementById('svg-cand2');
+      svg.innerHTML = '';
+
+      boardPaths.forEach(p => {
+        const start = getCoords(p.cells[0][0], p.cells[0][1]);
+        const end = getCoords(p.cells[p.cells.length-1][0], p.cells[p.cells.length-1][1]);
+        
+        const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+        path.setAttribute('d', generateSvgPathD(p.cells));
+        path.setAttribute('class', `puzzle-path path-${p.id}`);
+        path.style.stroke = p.color;
+        path.style.filter = `drop-shadow(0px 0px 5px ${p.glow})`;
+        svg.appendChild(path);
+
+        const sDot = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+        sDot.setAttribute('cx', start.x);
+        sDot.setAttribute('cy', start.y);
+        sDot.setAttribute('r', '6');
+        sDot.setAttribute('class', `puzzle-dot dot-s-${p.id}`);
+        sDot.style.fill = p.color;
+        svg.appendChild(sDot);
+
+        const eDot = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+        eDot.setAttribute('cx', end.x);
+        eDot.setAttribute('cy', end.y);
+        eDot.setAttribute('r', '6');
+        eDot.setAttribute('class', `puzzle-dot dot-e-${p.id}`);
+        eDot.style.fill = p.color;
+        svg.appendChild(eDot);
+      });
+    }
+
+    function animateCandidate2() {
+      cand2Timeouts.forEach(t => clearTimeout(t));
+      cand2Timeouts = [];
+
+      initCandidate2();
+
+      // 동시에 모든 선이 대기 후 드로잉 개시
+      let tStart = setTimeout(() => {
+        boardPaths.forEach(p => {
+          const pathEl = document.querySelector(`#svg-cand2 .path-${p.id}`);
+          if (!pathEl) return;
+          const len = pathEl.getTotalLength();
+          pathEl.style.strokeDasharray = len;
+          pathEl.style.strokeDashoffset = len;
+          pathEl.getBoundingClientRect(); // 강제 리플로우
+          
+          pathEl.style.transition = 'stroke-dashoffset 1.4s cubic-bezier(0.25, 1, 0.5, 1)';
+          pathEl.style.strokeDashoffset = '0';
+        });
+      }, 300);
+      cand2Timeouts.push(tStart);
+
+      // 서서히 닷들이 반응하고 페이드하는 루프
+      let tLoop = setTimeout(() => {
+        // 일시 투명화 처리 후 재루프
+        boardPaths.forEach(p => {
+          const pathEl = document.querySelector(`#svg-cand2 .path-${p.id}`);
+          if (pathEl) {
+            pathEl.style.transition = 'opacity 0.6s ease';
+            pathEl.style.opacity = '0';
+          }
+        });
+        let tNext = setTimeout(animateCandidate2, 800);
+        cand2Timeouts.push(tNext);
+      }, 3200);
+      cand2Timeouts.push(tLoop);
+    }
+
+    function restartCandidate2() {
+      animateCandidate2();
+    }
+
+
+    // ----------------------------------------------------
+    // 후보 3: Matrix Scan Solver (매트릭스 스캔형) 구현
+    // ----------------------------------------------------
+    // 이 연출은 JS의 requestAnimationFrame을 이용해, 스캐너 라인의 Y축 좌표가
+    // 퍼즐 노선 및 닷 좌표를 넘어설 때 실시간으로 불투명도(Opacity)가 밝아지는 보간 구조입니다.
+    let cand3AnimId = null;
+    let cand3StartTime = null;
+    const scanDuration = 2500; // 스캔 1회 주기 2.5초
+
+    function initCandidate3() {
+      const svg = document.getElementById('svg-cand3');
+      svg.innerHTML = '';
+
+      boardPaths.forEach(p => {
+        const start = getCoords(p.cells[0][0], p.cells[0][1]);
+        const end = getCoords(p.cells[p.cells.length-1][0], p.cells[p.cells.length-1][1]);
+
+        // 패스 추가
+        const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+        path.setAttribute('d', generateSvgPathD(p.cells));
+        path.setAttribute('class', `puzzle-path path-${p.id}`);
+        path.style.stroke = p.color;
+        path.style.filter = `drop-shadow(0px 0px 4px ${p.glow})`;
+        path.style.opacity = '0';
+        svg.appendChild(path);
+
+        // 닷 추가
+        const sDot = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+        sDot.setAttribute('cx', start.x);
+        sDot.setAttribute('cy', start.y);
+        sDot.setAttribute('r', '6.5');
+        sDot.setAttribute('class', `puzzle-dot dot-s-${p.id}`);
+        sDot.style.fill = p.color;
+        sDot.style.opacity = '0';
+        svg.appendChild(sDot);
+
+        const eDot = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+        eDot.setAttribute('cx', end.x);
+        eDot.setAttribute('cy', end.y);
+        eDot.setAttribute('r', '6.5');
+        eDot.setAttribute('class', `puzzle-dot dot-e-${p.id}`);
+        eDot.style.fill = p.color;
+        eDot.style.opacity = '0';
+        svg.appendChild(eDot);
+      });
+    }
+
+    function animateCandidate3(timestamp) {
+      if (!cand3StartTime) cand3StartTime = timestamp;
+      const elapsed = timestamp - cand3StartTime;
+      const progress = (elapsed % scanDuration) / scanDuration; // 0.0 ~ 1.0
+
+      const boardHeightPx = 240;
+      const scannerY = progress * boardHeightPx;
+
+      boardPaths.forEach(p => {
+        const pathEl = document.querySelector(`#svg-cand3 .path-${p.id}`);
+        const sDot = document.querySelector(`#svg-cand3 .dot-s-${p.id}`);
+        const eDot = document.querySelector(`#svg-cand3 .dot-e-${p.id}`);
+
+        if (!pathEl) return;
+
+        // 시작 닷 제어
+        const startY = getCoords(p.cells[0][0], p.cells[0][1]).y;
+        if (scannerY >= startY) {
+          sDot.style.opacity = '1';
+        } else {
+          sDot.style.opacity = '0.05';
+        }
+
+        // 끝 닷 제어
+        const endY = getCoords(p.cells[p.cells.length-1][0], p.cells[p.cells.length-1][1]).y;
+        if (scannerY >= endY) {
+          eDot.style.opacity = '1';
+        } else {
+          eDot.style.opacity = '0.05';
+        }
+
+        // 패스 세그먼트별 실시간 불투명도 마스킹
+        // 본 샘플에서는 단순화하여 각 패스의 바운딩 박스/중점 Y좌표가 스캐너보다 위에 있을 때 켜지도록 보정
+        const centerRow = p.cells.reduce((sum, c) => sum + c[1], 0) / p.cells.length;
+        const centerY = centerRow * CELL_SIZE + HALF_CELL;
+
+        if (scannerY >= centerY) {
+          pathEl.style.opacity = '1';
+        } else {
+          pathEl.style.opacity = '0.03';
+        }
+      });
+
+      // 스캔 주기가 거의 끝나갈 때 일시적으로 전부 반짝이도록 함
+      if (progress > 0.9) {
+        boardPaths.forEach(p => {
+          const pathEl = document.querySelector(`#svg-cand3 .path-${p.id}`);
+          if (pathEl) pathEl.style.opacity = (1 - (progress - 0.9) * 10).toString();
+        });
+      }
+
+      cand3AnimId = requestAnimationFrame(animateCandidate3);
+    }
+
+    function restartCandidate3() {
+      if (cand3AnimId) cancelAnimationFrame(cand3AnimId);
+      cand3StartTime = null;
+      initCandidate3();
+      cand3AnimId = requestAnimationFrame(animateCandidate3);
+    }
+
+
+    // ----------------------------------------------------
+    // 후보 4: Circuit Spark Flow (유도 광점 선행 주행형)
+    // ----------------------------------------------------
+    // SVG <animateMotion> 및 <circle> 요소를 활용하여 패스를 따라
+    // 불빛이 고속 질주하고 패스 꼬리가 채워지는 가장 프리미엄급 인터랙티브 애니메이션입니다.
+    let cand4Timeouts = [];
+    function initCandidate4() {
+      const svg = document.getElementById('svg-cand4');
+      svg.innerHTML = '';
+
+      boardPaths.forEach(p => {
+        const start = getCoords(p.cells[0][0], p.cells[0][1]);
+        const end = getCoords(p.cells[p.cells.length-1][0], p.cells[p.cells.length-1][1]);
+        const pathD = generateSvgPathD(p.cells);
+
+        // 1. 가이드 참조가 되는 투명 패스 (스파크 유도용)
+        const guidePath = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+        guidePath.setAttribute('d', pathD);
+        guidePath.setAttribute('id', `guide-path-${p.id}`);
+        guidePath.style.fill = 'none';
+        guidePath.style.stroke = 'none';
+        svg.appendChild(guidePath);
+
+        // 2. 실제로 드러날 꼬리 패스
+        const revealPath = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+        revealPath.setAttribute('d', pathD);
+        revealPath.setAttribute('class', `puzzle-path path-${p.id}`);
+        revealPath.style.stroke = p.color;
+        revealPath.style.filter = `drop-shadow(0px 0px 4px ${p.glow})`;
+        svg.appendChild(revealPath);
+
+        // 3. 시작점 끝점 닷
+        const sDot = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+        sDot.setAttribute('cx', start.x);
+        sDot.setAttribute('cy', start.y);
+        sDot.setAttribute('r', '6');
+        sDot.setAttribute('class', 'puzzle-dot');
+        sDot.style.fill = p.color;
+        svg.appendChild(sDot);
+
+        const eDot = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+        eDot.setAttribute('cx', end.x);
+        eDot.setAttribute('cy', end.y);
+        eDot.setAttribute('r', '6');
+        eDot.setAttribute('class', 'puzzle-dot');
+        eDot.style.fill = p.color;
+        svg.appendChild(eDot);
+
+        // 4. 선두에서 달릴 Spark circle 생성
+        const spark = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+        spark.setAttribute('r', '5');
+        spark.setAttribute('class', `spark-head spark-${p.id}`);
+        spark.style.opacity = '0';
+        
+        // 동적 animateMotion 연결
+        const animMotion = document.createElementNS('http://www.w3.org/2000/svg', 'animateMotion');
+        animMotion.setAttribute('dur', '1.1s');
+        animMotion.setAttribute('repeatCount', '1');
+        animMotion.setAttribute('fill', 'freeze');
+        animMotion.setAttribute('begin', 'indefinite');
+        animMotion.setAttribute('path', pathD);
+        
+        spark.appendChild(animMotion);
+        svg.appendChild(spark);
+      });
+    }
+
+    function animateCandidate4() {
+      cand4Timeouts.forEach(t => clearTimeout(t));
+      cand4Timeouts = [];
+
+      initCandidate4();
+
+      let cumulativeDelay = 200;
+
+      boardPaths.forEach(p => {
+        const pathEl = document.querySelector(`#svg-cand4 .path-${p.id}`);
+        const sparkEl = document.querySelector(`#svg-cand4 .spark-${p.id}`);
+        if (!pathEl || !sparkEl) return;
+
+        const pathLen = pathEl.getTotalLength();
+        pathEl.style.strokeDasharray = pathLen;
+        pathEl.style.strokeDashoffset = pathLen;
+
+        // 스파크 발진 타이머
+        let tSpark = setTimeout(() => {
+          sparkEl.style.opacity = '1';
+          const anim = sparkEl.querySelector('animateMotion');
+          if (anim) {
+            anim.beginElement();
+          }
+
+          // 스파크에 바짝 붙어 꼬리 실선이 채워지는 연출
+          pathEl.style.transition = 'stroke-dashoffset 1.1s linear';
+          pathEl.style.strokeDashoffset = '0';
+        }, cumulativeDelay);
+        cand4Timeouts.push(tSpark);
+
+        // 도달한 스파크 소멸 타이머
+        let tSparkFade = setTimeout(() => {
+          sparkEl.style.transition = 'opacity 0.2s ease';
+          sparkEl.style.opacity = '0';
+        }, cumulativeDelay + 1100);
+        cand4Timeouts.push(tSparkFade);
+
+        // 엇갈리는 리듬을 주기 위해 다음 노선의 개시 시점 딜레이 누적
+        cumulativeDelay += 350;
+      });
+
+      // 전체 무한 반복 루프 설정
+      let tLoop = setTimeout(() => {
+        animateCandidate4();
+      }, cumulativeDelay + 1500);
+      cand4Timeouts.push(tLoop);
+    }
+
+    function restartCandidate4() {
+      animateCandidate4();
+    }
+
+
+    // ----------------------------------------------------
+    // 통합 제어 함수
+    // ----------------------------------------------------
+    function restartAll() {
+      restartCandidate1();
+      restartCandidate2();
+      restartCandidate3();
+      restartCandidate4();
+    }
+
+    // 윈도우 로드 시 전체 시작
+    window.onload = function() {
+      restartAll();
+    };
+  </script>
+</body>
+</html>
