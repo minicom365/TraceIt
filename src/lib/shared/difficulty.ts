@@ -43,3 +43,27 @@ export function getDifficultyFromLevelNumber(levelNum: number): DifficultyLevel 
 export function getLevelNumberFromDifficulty(difficulty: DifficultyLevel): number {
   return DIFFICULTY_LEVEL_NUMBERS[difficulty] || 3;
 }
+
+// 번역 및 다국어 표기용 메타데이터 리스트
+export interface DifficultyMetadata {
+  key: DifficultyLevel;
+  levelNumber: number;
+  labelEn: string;
+  labelKo: string;
+  rangeDescription: string;
+}
+
+export const DIFFICULTY_LIST: DifficultyMetadata[] = [
+  { key: 'Very Easy', levelNumber: 1, labelEn: 'Very Easy', labelKo: '매우 쉬움', rangeDescription: 'NCDI ≤ 15' },
+  { key: 'Easy', levelNumber: 2, labelEn: 'Easy', labelKo: '쉬움', rangeDescription: '16–30' },
+  { key: 'Medium', levelNumber: 3, labelEn: 'Medium', labelKo: '보통', rangeDescription: '31–45' },
+  { key: 'Hard', levelNumber: 4, labelEn: 'Hard', labelKo: '어려움', rangeDescription: '46–60' },
+  { key: 'Very Hard', levelNumber: 5, labelEn: 'Very Hard', labelKo: '매우 어려움', rangeDescription: '61+' }
+];
+
+export function getDifficultyLabel(difficulty: string, lang: 'ko' | 'en' = 'ko'): string {
+  const cleanKey = difficulty as DifficultyLevel;
+  const found = DIFFICULTY_LIST.find(d => d.key === cleanKey);
+  if (!found) return difficulty;
+  return lang === 'ko' ? found.labelKo : found.labelEn;
+}

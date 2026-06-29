@@ -17,7 +17,9 @@
   import { 
     type DifficultyLevel,
     getDifficultyFromLevelNumber,
-    getLevelNumberFromDifficulty 
+    getLevelNumberFromDifficulty,
+    DIFFICULTY_LIST,
+    getDifficultyLabel
   } from '$lib/shared/difficulty';
 
   // --- 사용자 설정 테이블 (동적 연관 변수) ---
@@ -377,7 +379,7 @@
         return;
       }
       const data = await res.json();
-      addLog(`[생성 완료] 서버 측 필터링 퍼즐 획득 (난이도: ${data.difficulty}, NCDI: ${data.ncdi})`, 'success');
+      addLog(`[생성 완료] 서버 측 필터링 퍼즐 획득 (난이도: ${getDifficultyLabel(data.difficulty)}, NCDI: ${data.ncdi})`, 'success');
       applyLevelData(data);
     } catch (e: any) {
       addLog(`서버 생성 요청 오류: ${e.message}`, 'system');
@@ -1571,7 +1573,7 @@
         <div class="stats-row">
           <div class="stat-box">
             <span class="label">난이도</span>
-            <span class="value">{level.difficulty}</span>
+            <span class="value">{getDifficultyLabel(level.difficulty)}</span>
           </div>
           <div class="stat-box">
             <span class="label">경과 시간</span>
@@ -1659,12 +1661,10 @@
         <div class="setting-form" style="display: flex; flex-direction: column; gap: 0.8rem; text-align: left;">
           <div class="setting-item">
             <label style="font-size: 0.85rem; color: var(--text-muted); margin-bottom: 0.3rem; display: block;">목표 난이도</label>
-            <select bind:value={selectedDifficulty} onchange={handleDifficultyChange} disabled={isReplaying || isSyncingSettings} style="width: 100%;">
-              <option value="Very Easy">Very Easy (NCDI ≤ 15)</option>
-              <option value="Easy">Easy (16–30)</option>
-              <option value="Medium">Medium (31–45)</option>
-              <option value="Hard">Hard (46–60)</option>
-              <option value="Very Hard">Very Hard (61+)</option>
+            <select bind:value={selectedDifficulty} onchange={handleDifficultyChange} disabled={isReplaying || isSyncingSettings || isGeneratingLevel} style="width: 100%;">
+              {#each DIFFICULTY_LIST as d}
+                <option value={d.key}>{d.labelKo} / {d.labelEn} ({d.rangeDescription})</option>
+              {/each}
             </select>
           </div>
           <div style="display: flex; gap: 0.5rem;">
@@ -1761,7 +1761,7 @@
                 <div>
                   <div style="font-size: 0.85rem; font-weight: bold; color: {item.success ? 'var(--success)' : 'var(--text-muted)'}; display: flex; align-items: center; gap: 0.3rem;">
                     <span>{item.width}x{item.height}</span>
-                    <span style="font-size: 0.7rem; padding: 1px 4px; border-radius: 3px; background: rgba(255,255,255,0.1); color: var(--text-muted);">{item.difficulty}</span>
+                    <span style="font-size: 0.7rem; padding: 1px 4px; border-radius: 3px; background: rgba(255,255,255,0.1); color: var(--text-muted);">{getDifficultyLabel(item.difficulty)}</span>
                     {#if item.success}
                       {#if item.bestMoves === item.minMoves}
                         <span style="font-size: 0.65rem; color: #fbbf24; font-weight: bold;">(Perfect)</span>
