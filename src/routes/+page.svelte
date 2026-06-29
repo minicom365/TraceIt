@@ -151,6 +151,15 @@
   let canvasEl = $state<HTMLCanvasElement | null>(null);
   let gridEl = $state<HTMLDivElement | null>(null);
 
+  function handleDifficultyChange() {
+    if (typeof window !== 'undefined') {
+      const url = new URL(window.location.href);
+      url.searchParams.set('difficulty', selectedDifficulty);
+      url.searchParams.delete('seed');
+      window.history.pushState({}, '', url.toString());
+    }
+  }
+
   onMount(() => {
     let storedUserId = localStorage.getItem('traceit_user_id');
     if (!storedUserId) {
@@ -161,8 +170,14 @@
 
     const urlParams = new URLSearchParams(window.location.search);
     const urlSeed = urlParams.get('seed');
+    const urlDifficulty = urlParams.get('difficulty');
+    
     if (urlSeed) {
       currentSeed = urlSeed;
+      seedInput = urlSeed;
+    }
+    if (urlDifficulty) {
+      selectedDifficulty = urlDifficulty;
     }
 
     async function loadSettingsAndLevel() {
@@ -173,7 +188,9 @@
           lineWidth = settings.lineWidth;
           colorTheme = settings.colorTheme;
           pathCutRule = settings.pathCutRule;
-          selectedDifficulty = settings.lastPlayDifficulty || 'Medium';
+          if (!urlDifficulty) {
+            selectedDifficulty = settings.lastPlayDifficulty || 'Medium';
+          }
         }
       } catch (e) {
         console.error('설정 로드 실패:', e);
@@ -186,7 +203,6 @@
       }
     }
 
-    seedInput = currentSeed;
     loadSettingsAndLevel();
     window.addEventListener('resize', resizeCanvas);
     setupPointerEvents();
@@ -249,8 +265,16 @@
     // URL 동기화
     if (typeof window !== 'undefined') {
       const url = new URL(window.location.href);
+      let changed = false;
       if (url.searchParams.get('seed') !== data.seed) {
         url.searchParams.set('seed', data.seed);
+        changed = true;
+      }
+      if (url.searchParams.get('difficulty') !== selectedDifficulty) {
+        url.searchParams.set('difficulty', selectedDifficulty);
+        changed = true;
+      }
+      if (changed) {
         window.history.pushState({}, '', url.toString());
       }
     }
@@ -1606,7 +1630,7 @@
         <div class="setting-form" style="display: flex; flex-direction: column; gap: 0.8rem; text-align: left;">
           <div class="setting-item">
             <label style="font-size: 0.85rem; color: var(--text-muted); margin-bottom: 0.3rem; display: block;">목표 난이도</label>
-            <select bind:value={selectedDifficulty} disabled={isReplaying || isSyncingSettings} style="width: 100%;">
+            <select bind:value={selectedDifficulty} onchange={handleDifficultyChange} disabled={isReplaying || isSyncingSettings} style="width: 100%;">
               <option value="Very Easy">Very Easy (NCDI ≤ 15)</option>
               <option value="Easy">Easy (16–30)</option>
               <option value="Medium">Medium (31–45)</option>
