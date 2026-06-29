@@ -1638,8 +1638,8 @@
                 {/if}
               </div>
             {/each}
+            <canvas bind:this={canvasEl} class="board-canvas"></canvas>
           </div>
-          <canvas bind:this={canvasEl} class="board-canvas"></canvas>
         </div>
 
         <div class="board-controls-row">
@@ -2331,8 +2331,7 @@
     position: relative;
     background: #0b0f19;
     border-radius: 5px;
-    padding: 0px;
-    box-shadow: inset 0 4px 20px rgba(0, 0, 0, 0.8);
+    padding: 5px;
     touch-action: auto;
     width: 100%;
     box-sizing: border-box;
@@ -2444,6 +2443,8 @@
     position: absolute;
     top: 0px;
     left: 0px;
+    width: 100%;
+    height: 100%;
     pointer-events: none;
     z-index: 3;
   }
